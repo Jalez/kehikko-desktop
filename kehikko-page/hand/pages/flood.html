@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><h1>This page floods titles, history, addresses, messages and dialogs</h1>
+<script>
+let i=0
+function go(){const until=performance.now()+12;while(performance.now()<until){i++
+document.title='title '+i
+for(const f of [()=>history.pushState(i,'','#'+i),()=>{location.hash='x'+i},()=>alert(i),()=>window.open('about:blank'),()=>parent.postMessage('x'.repeat(1e5),'*'),()=>{document.body.style.cursor=i%2?'wait':'help'}])try{f()}catch(e){}}
+setTimeout(go,0)}
+go()
+</script>

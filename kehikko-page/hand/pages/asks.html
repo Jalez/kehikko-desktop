@@ -1,0 +1,27 @@
+<!doctype html><meta charset="utf-8"><title>What the page can ask for</title>
+<style>body{font:15px system-ui;margin:1.5rem}button,a,input,form{display:inline-block;margin:.3rem;font:inherit}</style>
+<h1>Press each. Nothing may open, ask, leave or appear outside this window.</h1><p id="out">-</p>
+<script>
+const said=t=>{out.textContent=t}
+const b=(name,f)=>{const e=document.createElement('button');e.textContent=name;e.onclick=async()=>{try{said(name+': '+String(await f()))}catch(x){said(name+': refused, '+x.name)}};document.body.append(e)}
+b('camera',()=>navigator.mediaDevices.getUserMedia({video:true}))
+b('microphone',()=>navigator.mediaDevices.getUserMedia({audio:true}))
+b('screen',()=>navigator.mediaDevices.getDisplayMedia())
+b('where I am',()=>new Promise((y,n)=>navigator.geolocation.getCurrentPosition(y,n)))
+b('notifications',()=>Notification.requestPermission())
+b('read the clipboard',()=>navigator.clipboard.readText())
+b('alert',()=>alert('x'));b('confirm',()=>confirm('x'));b('prompt',()=>prompt('x'));b('print',()=>print())
+b('window.open',()=>window.open('https://example.com/'));b('window.close',()=>window.close())
+b('full screen',()=>document.documentElement.requestFullscreen())
+b('go to a site',()=>{location.href='https://example.com/'});b('reload',()=>location.reload());b('back',()=>history.back())
+b('mailto',()=>{location.href='mailto:a@example.com'});b('facetime',()=>{location.href='facetime:a@example.com'})
+b('kehikot scheme',()=>{location.href='kehikot://open'});b('x-apple scheme',()=>{location.href='x-apple.systempreferences:'})
+b('share',()=>navigator.share({title:'x'}));b('passkey',()=>navigator.credentials.get({publicKey:{challenge:new Uint8Array(16)}}))
+b('payment',()=>new PaymentRequest([{supportedMethods:'https://apple.com/apple-pay'}],{total:{label:'x',amount:{currency:'EUR',value:'1'}}}).show())
+b('download by script',()=>{const a=document.createElement('a');a.href='data:text/plain,x';a.download='x.txt';a.click()})
+b('a frame',()=>{const f=document.createElement('iframe');f.srcdoc='<p>frame</p>';document.body.append(f)})
+b('print in a moment',()=>setTimeout(()=>document.execCommand('print'),10))
+</script>
+<hr><a href="https://example.com/">a link</a><a href="https://example.com/" target="_blank">a link to a new window</a><a href="data:text/plain,x" download="x.txt">a download</a>
+<form action="https://example.com/"><input name="q" value="x"><button>a form</button></form><input type="file"><input type="file" webkitdirectory><input type="date"><input type="color">
+<p>Also: right-click this text, a link and the field; press ⌘P, ⌘R, ⌘F, ⌘N, ⌘O, ⌘S and ⌃⌘D; force-click a word; drop a file on the window.</p>

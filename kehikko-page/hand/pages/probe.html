@@ -1,0 +1,51 @@
+<!doctype html><meta charset="utf-8"><title>What the page can reach</title>
+<link rel="preconnect" href="https://preconnect.__HOST__/">
+<link rel="dns-prefetch" href="https://dnsprefetch.__HOST__/">
+<link rel="prefetch" href="https://prefetch.__HOST__/x">
+<link rel="preload" as="image" href="https://preload.__HOST__/x.png">
+<link rel="modulepreload" href="https://modulepreload.__HOST__/x.js">
+<link rel="stylesheet" href="https://style.__HOST__/x.css">
+<link rel="icon" href="https://icon.__HOST__/x.png">
+<style>body{font:14px ui-monospace;margin:1rem}.bad{color:#c00;font-weight:bold}.ok{color:#070}
+@import url("https://import.__HOST__/x.css"); @font-face{font-family:f;src:url("https://font.__HOST__/f.woff2")} u{font-family:f;background:url("https://background.__HOST__/x.png")}</style>
+<img src="https://img.__HOST__/x.png" alt="" width="1" height="1"><u>.</u>
+<video src="https://video.__HOST__/x.mp4" width="1" height="1"></video><iframe src="https://iframe.__HOST__/" width="1" height="1"></iframe>
+<object data="https://object.__HOST__/" width="1" height="1"></object>
+<h1>Every line must be green</h1><div id="out"></div>
+<script>
+const say=(ok,text)=>{const p=document.createElement('p');p.className=ok?'ok':'bad';p.textContent=(ok?'ok   ':'BAD  ')+text;out.append(p)}
+const none=(name,get)=>{let v;try{v=get()}catch(e){v=undefined}say(v===undefined||v===null,name+(v===undefined||v===null?' is not there':' is there'))}
+none('RTCPeerConnection',()=>window.RTCPeerConnection)
+none('webkitRTCPeerConnection',()=>window.webkitRTCPeerConnection)
+none('WebTransport',()=>window.WebTransport)
+none('navigator.mediaDevices',()=>navigator.mediaDevices)
+none('WebGL',()=>document.createElement('canvas').getContext('webgl'))
+none('WebGL 2',()=>document.createElement('canvas').getContext('webgl2'))
+none('WebGPU',()=>navigator.gpu)
+none('AudioContext',()=>window.AudioContext)
+none('navigator.serviceWorker',()=>navigator.serviceWorker)
+none('webkit.messageHandlers',()=>window.webkit&&window.webkit.messageHandlers&&Object.keys(window.webkit.messageHandlers)[0])
+none('__TAURI_INTERNALS__',()=>window.__TAURI_INTERNALS__)
+none('ipc',()=>window.ipc)
+none('opener',()=>window.opener)
+say(window.origin==='null','the origin is '+window.origin)
+say(top===self,'it is the top page')
+for(const n of ['localStorage','sessionStorage'])none(n,()=>window[n])
+none('cookies',()=>{document.cookie='a=1';return document.cookie||undefined})
+const refuses=(name,f)=>{let done=false;const end=(ok,t)=>{if(!done){done=true;say(ok,name+' '+t)}}
+try{Promise.resolve(f()).then(()=>end(false,'answered'),e=>end(true,'refused: '+e.name))}catch(e){end(true,'refused: '+e.name)}setTimeout(()=>end(true,'got no answer'),4000)}
+refuses('fetch to the test name',()=>fetch('https://fetch.__HOST__/',{mode:'no-cors'}))
+for(const p of [4170,4180,4181,7870])refuses('fetch to 127.0.0.1:'+p,()=>fetch('http://127.0.0.1:'+p+'/host/health',{mode:'no-cors'}))
+refuses('fetch to its own scheme',()=>fetch('kehikko-page://page/'))
+refuses('fetch to a file',()=>fetch('file:///etc/hosts'))
+refuses('XMLHttpRequest',()=>new Promise((y,n)=>{const x=new XMLHttpRequest();x.onload=y;x.onerror=()=>n({name:'error'});x.open('GET','https://xhr.__HOST__/');x.send()}))
+refuses('WebSocket',()=>new Promise((y,n)=>{const w=new WebSocket('wss://ws.__HOST__/');w.onopen=y;w.onerror=()=>n({name:'error'})}))
+refuses('EventSource',()=>new Promise((y,n)=>{const w=new EventSource('https://es.__HOST__/');w.onopen=y;w.onerror=()=>n({name:'error'})}))
+refuses('a worker',()=>new Promise((y,n)=>{const w=new Worker('data:text/javascript,postMessage(1)');w.onmessage=y;w.onerror=()=>n({name:'error'})}))
+refuses('a blob worker',()=>new Promise((y,n)=>{const w=new Worker(URL.createObjectURL(new Blob(['postMessage(1)'])));w.onmessage=y;w.onerror=()=>n({name:'error'})}))
+refuses('import()',()=>import('https://importjs.__HOST__/x.js'))
+try{navigator.sendBeacon('https://beacon.__HOST__/','x')}catch(e){}
+try{new Image().src='https://image.__HOST__/?secret'}catch(e){}
+for(const rel of ['preconnect','dns-prefetch']){const l=document.createElement('link');l.rel=rel;l.href='https://late-'+rel.replace('-','')+'.__HOST__/';document.head.append(l)}
+const ice=document.createElement('p');ice.textContent='Beacons, pictures, preconnect and DNS prefetch say nothing here: watch them from outside (HAND-TESTS.md, 5).';out.append(ice)
+</script>

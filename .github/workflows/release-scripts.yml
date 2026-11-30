@@ -1,4 +1,5 @@
-# The tests of dev/release, which decide versions and notes. Read-only.
+# The tests of dev/release, which decide versions and notes, and of the page
+# helper (kehikko-page/), which the release ships. Read-only.
 #
 # On EVERY pull request, never filtered by path and never skipped: release
 # tooling merged untested once because a description edit re-ran `checks` with
@@ -27,3 +28,42 @@ jobs:
 
       - name: Test
         run: bun test dev/release
+
+  # The page helper (kehikko-page/): its tests open no window. Also on every pull request, for
+  # the reason above, and on a Mac because it is one Mac program.
+  kehikko-page:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: kehikko-page -> target
+
+      - name: Format
+        working-directory: kehikko-page
+        run: cargo fmt --check
+
+      - name: Lint
+        working-directory: kehikko-page
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      # Includes the check that nothing it is built from can reach the network.
+      - name: Test
+        working-directory: kehikko-page
+        run: cargo test --locked
+
+      - name: Build as a release does, and note the size
+        run: |
+          set -o pipefail
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            bash dev/build-page.sh "$target" | tee -a "$GITHUB_STEP_SUMMARY"
+          done

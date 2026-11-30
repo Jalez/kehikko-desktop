@@ -48,6 +48,8 @@ if [ -n "$bun_target" ] && [ -f "$host_src/package.json" ] &&
   echo "building the bundled host from $host_src"
   mkdir -p "$here/src-tauri/binaries"
   (cd "$host_src" && bun install && bun run build:sidecar --target "$bun_target" --out "$sidecar")
+  # The page helper goes in beside it: tauri.bundled.conf.json names both.
+  bash "$here/dev/build-page.sh" "$triple"
   build_args+=(--config src-tauri/tauri.bundled.conf.json)
 else
   echo "warning: no build:sidecar in $host_src -- building without a bundled host;" >&2

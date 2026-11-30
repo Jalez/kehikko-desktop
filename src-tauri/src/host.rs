@@ -32,6 +32,14 @@ pub const BUNDLED_PORT: u16 = 4170;
 /// time and drops the triple when it copies the file into the bundle.
 pub const SIDECAR: &str = "kehikko-host";
 
+/// The page helper's file name beside our own executable, put there the same way (the source
+/// is `kehikko-page/`). It shows one page in a window of its own, and the host starts it.
+pub const PAGE_HELPER: &str = "kehikko-page";
+
+/// The variable that tells a host we started where the page helper is. Set only when this app
+/// carries one; without it the host has no own window to offer, and says so.
+pub const PAGE_HELPER_VAR: &str = "KEHIKKO_PAGE_HELPER";
+
 /// The name of the environment variable every module reads to decide who may
 /// frame it. See `origin_value()` for what we put in it and why it is a list.
 pub const ORIGIN_VAR: &str = "KEHIKOT_ORIGIN";
@@ -129,6 +137,77 @@ fn sidecar() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let candidate = exe.parent()?.join(SIDECAR);
     candidate.is_file().then_some(candidate)
+}
+
+/// The page helper, if this build carries one: next to our own executable.
+fn page_helper() -> Option<PathBuf> {
+    page_helper_in(std::env::current_exe().ok()?.parent()?)
+}
+
+/// The page helper in `dir`: a file there that can be run.
+fn page_helper_in(dir: &Path) -> Option<PathBuf> {
+    let candidate = dir.join(PAGE_HELPER);
+    candidate.is_file().then_some(())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = candidate.metadata().ok()?.permissions().mode();
+        (mode & 0o111 != 0).then_some(())?;
+    }
+    Some(candidate)
+}
+
+/// Tell a host where the page helper is, or that there is none: an inherited value is taken away,
+/// because only the one beside this app is the one it was signed with.
+fn tell_page_helper(cmd: &mut Command, helper: Option<PathBuf>) {
+    match helper {
+        Some(path) => cmd.env(PAGE_HELPER_VAR, path),
+        None => cmd.env_remove(PAGE_HELPER_VAR),
+    };
+}
+
+#[cfg(test)]
+mod page_helper_tests {
+    use super::*;
+
+    /// What the command would set the variable to: `None` when it says nothing about it.
+    fn told(helper: Option<PathBuf>) -> Option<Option<PathBuf>> {
+        let mut cmd = Command::new("true");
+        tell_page_helper(&mut cmd, helper);
+        let said = cmd
+            .get_envs()
+            .find(|(name, _)| *name == std::ffi::OsStr::new(PAGE_HELPER_VAR))
+            .map(|(_, value)| value.map(PathBuf::from));
+        said
+    }
+
+    #[test]
+    fn a_host_is_told_the_path_or_nothing() {
+        let path = PathBuf::from("/Applications/Kehikot.app/Contents/MacOS/kehikko-page");
+        assert_eq!(told(Some(path.clone())), Some(Some(path)));
+        // Removed, not left to whatever this app inherited.
+        assert_eq!(told(None), Some(None));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn only_a_file_that_can_be_run_beside_the_app_counts() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("kehikko-page-helper-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(PAGE_HELPER);
+        assert_eq!(page_helper_in(&dir), None);
+        std::fs::write(&file, "").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(page_helper_in(&dir), None);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(page_helper_in(&dir), Some(file.clone()));
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(page_helper_in(&dir), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 /// The bundled host's port: `$KEHIKKO_PORT`, then `"port"` in the config file,
@@ -493,6 +572,7 @@ pub fn start(dir: &Path, script: &Path, api_port: u16) -> std::io::Result<Child>
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
+    tell_page_helper(&mut cmd, page_helper());
 
     #[cfg(unix)]
     {
@@ -521,6 +601,7 @@ pub fn start_sidecar(binary: &Path, port: u16) -> std::io::Result<Child> {
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
+    tell_page_helper(&mut cmd, page_helper());
 
     #[cfg(unix)]
     {

@@ -48,9 +48,9 @@ npm run dev                           # or: npm run build, for a .app
 npm run install-app                   # build with the host bundled, install to /Applications
 ```
 
-`npm run build` expects a host binary in `src-tauri/binaries/` (see
-[Releases and updates](#releases-and-updates)); `install-app` builds one from
-`$KEHIKKO_HOST_DIR` or `~/Projects/kehikko` first, and installs an app without one
+`npm run build` expects a host binary and the page helper in `src-tauri/binaries/`
+(see [Releases and updates](#releases-and-updates) and `dev/build-page.sh`);
+`install-app` builds one from `$KEHIKKO_HOST_DIR` or `~/Projects/kehikko` first, and installs an app without one
 — running that checkout instead — when the checkout cannot build it yet.
 
 The **npm CLI** (`@tauri-apps/cli`) rather than `cargo install tauri-cli`: it
@@ -433,6 +433,67 @@ launch.
 
 ---
 
+## The page helper
+
+`kehikko-page/` is a small program of its own, shipped beside the host in
+`Kehikot.app/Contents/MacOS/`. It shows **one page, given on stdin, in its own window**, for the
+host to start, hold and stop. The page is code nobody has read (an agent's prototype): it may loop
+for ever, and it must reach nothing. Inside Kehikot's window it would share a web process with the
+workbench, so it gets a process with no Tauri, no bridge and no network code.
+
+The shell tells a host it starts where it is, in **`KEHIKKO_PAGE_HELPER`** (an absolute path), and
+only when the file is beside the app's own executable; otherwise the variable is removed from what
+the host inherits. No variable means no own window (`tauri dev`, a host in a terminal, a browser).
+
+**What it speaks.** No arguments. On stdin, one header line and then the bytes it announces, both
+UTF-8; afterwards stdin must STAY OPEN, because its end closes the window:
+
+```
+kehikko-page 1 <title bytes> <html bytes>\n<title><html>
+```
+
+| | |
+|---|---|
+| limits | title 1,024 bytes, page 5 MB (5,242,880), header 64 bytes, all of it within 10 s |
+| to stop it | `stop\n` on stdin, closing stdin, SIGTERM (or INT, HUP), or the starter's death |
+| stdout | `ready` once the page is in the window, then `closed` or `failed: <why>`, one line each |
+| stderr | one word when it failed |
+| exit code | 0 closed · 2 not a message (`malformed`, `too-big`, `empty`, `not-text`, `cut-short`, `timed-out`) · 3 a protection could not be set, nothing opened · 4 not available (not macOS, or before 13) · 5 the page did not load, or its process stopped · 64 it was given arguments · 70 a fault of its own. A signal when ending took over two seconds (SIGALRM) |
+
+A host should start it with an environment of its own choosing (not its own whole one), read both
+pipes, treat any exit as closed, and not pass `KEHIKKO_PAGE_HELPER` on to modules.
+
+**What holds the page in**, all set before it is asked for and read back; when one is not on, it
+prints which and exits without a window:
+
+- served once from the scheme `kehikko-page:`, with `Content-Security-Policy: sandbox
+  allow-scripts; default-src 'none'; …` (inline script and style, `data:` pictures, sounds and
+  fonts), `no-store`, `nosniff` and a `Permissions-Policy` with everything off. The answer's
+  headers are checked again as WebKit received them before the page is let in;
+- a content rule list that blocks every address but that one, compiled first, in a folder of this
+  run's own;
+- Lockdown Mode for the page (so no WebRTC), and a data store that keeps nothing;
+- every navigation but the first load, every new window, download, permission, file panel and
+  dialog answered no; no full screen, print, services or drops; a context menu of Copy and Paste;
+- no scripts of ours, no message handlers, no inspector;
+- the fixed title `Prototype: <title> — not Kehikot`, with control, bidi and invisible characters
+  taken out and the title cut to 40 columns.
+
+It ends by `_exit` from whichever thread learns it should, never through the page: WebKit's web
+process ends itself when its owner is gone. An alarm armed first ends it two seconds later
+whatever its threads are doing.
+
+It has no Dock icon (`Accessory`): inside the bundle it would be Kehikot's icon and name, on a
+window that says it is not Kehikot. It is made with the `objc2` bindings wry is built on and not
+with wry: see the top of `kehikko-page/Cargo.toml`.
+
+`dev/build-page.sh [target]` builds it into `src-tauri/binaries/`. Its size, arm64, unsigned:
+372 KB. `release-scripts.yml` formats, lints, tests and builds it on every pull request;
+`tests/dependencies.rs` holds the list of every crate it may be built from. What only a window can
+show is in [HAND-TESTS.md](../kehikko-page/HAND-TESTS.md), for a person.
+
+---
+
 ## Releases and updates
 
 The app is distributed as a macOS release on
@@ -595,7 +656,8 @@ to rebuild a failed release) creates a draft release, builds both architectures
 on macOS runners — checking out `Jalez/kehikko` at the planned host commit,
 compiling the host with
 `bun run build:sidecar --target bun-darwin-{arm64,x64}` into
-`src-tauri/binaries/kehikko-host-<target-triple>` — signs the updater archives,
+`src-tauri/binaries/kehikko-host-<target-triple>` and the page helper with
+`dev/build-page.sh` beside it — signs the updater archives,
 uploads the `.dmg`, the `.app.tar.gz` + `.sig` and a `latest.json` covering both,
 and publishes the release once both are in.
 
@@ -609,8 +671,8 @@ Repository secrets it needs:
 Losing that key means installed copies can never be updated again (they only
 accept archives signed by it); keep a backup.
 
-The bundled host is wired in through `src-tauri/tauri.bundled.conf.json`
-(`bundle.externalBin`), merged with `--config`, rather than in `tauri.conf.json`:
+The bundled host and the page helper are wired in through
+`src-tauri/tauri.bundled.conf.json` (`bundle.externalBin`), merged with `--config`, rather than in `tauri.conf.json`:
 Tauri refuses to build at all when an `externalBin` file is missing, and that
 would make `cargo check` and `npm run dev` require a host binary. `npm run build`
 and the workflow pass it; `dev/install.sh` passes it when it could build one.
@@ -689,9 +751,11 @@ src-tauri/src/titlebar.rs   the injection, and the argument against it
 src-tauri/src/rendering.rs  one private WebKit call, so the page keeps painting
 src-tauri/src/theme.rs      the remembered theme, and why the copy is not the truth
 src-tauri/src/update.rs     the updater engine: check, download, install; the host draws the UI
-src-tauri/tauri.bundled.conf.json  the bundled host (externalBin), merged at build
+src-tauri/tauri.bundled.conf.json  the bundled host and page helper (externalBin), merged at build
 src-tauri/Entitlements.plist       JIT entitlements for the bundled host
-src-tauri/binaries/         the host binary, built per target (gitignored)
+src-tauri/binaries/         the host and page helper binaries, built per target (gitignored)
+kehikko-page/               the page helper: one page, one window, nothing reachable
+dev/build-page.sh           builds it into src-tauri/binaries/
 host.ref                    which kehikko ref a release bundles
 .github/workflows/release.yml  the release: both arches, signed updates
 .github/workflows/auto-release.yml  hourly: tag and release when merged PRs carry release notes

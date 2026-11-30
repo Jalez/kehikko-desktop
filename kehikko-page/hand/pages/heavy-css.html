@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><title>No script: heavy selectors and layout</title>
+<style>
+:has(*:has(*:has(i:nth-last-child(odd of :not(b))))) i{color:teal}
+body{display:grid;grid-template-columns:repeat(auto-fit,minmax(min-content,1fr))}
+@keyframes k{from{font-size:8px}to{font-size:40px}} body{animation:k .3s infinite alternate}
+</style>
+__MANY__
