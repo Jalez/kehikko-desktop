@@ -193,6 +193,9 @@ jobs:
           repository: Jalez/kehikko
           ref: ${{ needs.draft.outputs.host_sha }}
           path: kehikko
+          # The whole history: the host build assembles for-agents/ from main's
+          # first-parent history and refuses a shallow clone.
+          fetch-depth: 0
 
       # Pinned, never "latest": this Bun is compiled into the host and installs every module
       # (`bun install --frozen-lockfile`), so a newer one that reads the modules' lockfiles
