@@ -1742,6 +1742,7 @@ name = "kehikko-desktop"
 version = "0.1.88"
 dependencies = [
  "libc",
+ "muda",
  "objc2",
  "serde_json",
  "tauri",
