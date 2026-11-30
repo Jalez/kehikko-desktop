@@ -42,5 +42,10 @@ serde_json = "1"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 
+# The menu library Tauri itself uses, at the version it uses: a test reads the
+# menu item's chord with it, as Tauri will. Nothing ships from here.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+muda = { version = "0.20", default-features = false }
+
 [profile.release]
 strip = true

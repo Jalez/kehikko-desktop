@@ -26,6 +26,8 @@
 
 mod host;
 mod links;
+#[cfg(target_os = "macos")]
+mod menu;
 mod relaunch;
 mod rendering;
 mod theme;
@@ -90,7 +92,15 @@ pub fn run() {
     // `relaunch.rs` for why a relaunched copy came back behind everything.
     let relaunched = relaunch::take_mark();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+
+    // "Next that needs me", for when a module's frame has the keyboard. See `menu.rs`.
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .menu(menu::build)
+        .on_menu_event(|app, event| menu::pressed(app, event.id().as_ref()));
+
+    builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             remember_theme,
