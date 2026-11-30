@@ -1,0 +1,109 @@
+[package]
+name = "kehikko-page"
+version = "0.1.0"
+description = "Shows one page, given on stdin, in a window of its own that reaches nothing"
+authors = ["Jaakko Rajala"]
+edition = "2021"
+rust-version = "1.77"
+publish = false
+
+# Its own package, not a [[bin]] of src-tauri: a second binary there would be built with
+# everything Tauri needs, HTTP clients included. This one's whole dependency tree is listed in
+# tests/dependencies.rs, and a crate that is not on that list fails the test.
+#
+# No wry and no tao. wry is what Tauri makes its windows with, and this window must not be made
+# that way: wry 0.57 turns element fullscreen on (a page could cover the title that says what it
+# is), switches private picture-in-picture and preference keys on, grants the camera and the
+# microphone when nobody says otherwise, opens the file panel, and loads its address before
+# anything can be verified. All of that would have to be undone after the fact. These are the
+# bindings wry itself is built on, at the versions already in src-tauri/Cargo.lock.
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+objc2 = "0.6"
+block2 = "0.6"
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-foundation]
+version = "0.3.2"
+default-features = false
+features = [
+  "std",
+  "block2",
+  "objc2-core-foundation",
+  "NSArray",
+  "NSData",
+  "NSDictionary",
+  "NSEnumerator",
+  "NSError",
+  "NSGeometry",
+  "NSNotification",
+  "NSObject",
+  "NSProcessInfo",
+  "NSString",
+  "NSURL",
+  "NSURLRequest",
+  "NSURLResponse",
+  "NSUserDefaults",
+  "NSValue",
+]
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-app-kit]
+version = "0.3.2"
+default-features = false
+features = [
+  "std",
+  "objc2-core-foundation",
+  "NSApplication",
+  "NSDragging",
+  "NSEvent",
+  "NSGraphics",
+  "NSMenu",
+  "NSMenuItem",
+  "NSPasteboard",
+  "NSResponder",
+  "NSRunningApplication",
+  "NSUserInterfaceItemIdentification",
+  "NSView",
+  "NSWindow",
+  "NSWindowRestoration",
+]
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-web-kit]
+version = "0.3.2"
+default-features = false
+features = [
+  "std",
+  "block2",
+  "objc2-app-kit",
+  "WKContentRuleList",
+  "WKContentRuleListStore",
+  "WKDownload",
+  "WKFrameInfo",
+  "WKNavigation",
+  "WKNavigationAction",
+  "WKNavigationDelegate",
+  "WKNavigationResponse",
+  "WKOpenPanelParameters",
+  "WKPreferences",
+  "WKSecurityOrigin",
+  "WKUIDelegate",
+  "WKURLSchemeHandler",
+  "WKURLSchemeTask",
+  "WKUserContentController",
+  "WKUserScript",
+  "WKWebView",
+  "WKWebViewConfiguration",
+  "WKWebpagePreferences",
+  "WKWebsiteDataStore",
+  "WKWindowFeatures",
+]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+strip = true
+lto = true
+codegen-units = 1
+opt-level = "s"

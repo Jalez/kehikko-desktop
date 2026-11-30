@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><title>No script: an SVG that multiplies itself</title>
+<svg width="900" height="600"><defs>
+<g id="a"><circle r="4" cx="9" cy="9" fill="tomato"/></g>
+<g id="b"><use href="#a"/><use href="#a" x="5"/><use href="#a" x="9"/><use href="#a" x="13"/><use href="#a" x="17"/><use href="#a" x="21"/><use href="#a" x="25"/><use href="#a" x="29"/></g>
+<g id="c"><use href="#b"/><use href="#b" y="5"/><use href="#b" y="9"/><use href="#b" y="13"/><use href="#b" y="17"/><use href="#b" y="21"/><use href="#b" y="25"/><use href="#b" y="29"/></g>
+<g id="d"><use href="#c"/><use href="#c" x="50"/><use href="#c" x="90"/><use href="#c" x="130"/><use href="#c" x="170"/><use href="#c" x="210"/><use href="#c" x="250"/><use href="#c" x="290"/></g>
+<g id="e"><use href="#d"/><use href="#d" y="50"/><use href="#d" y="90"/><use href="#d" y="130"/><use href="#d" y="170"/><use href="#d" y="210"/><use href="#d" y="250"/><use href="#d" y="290"/></g>
+<g id="f"><use href="#e"/><use href="#e" x="300"/><use href="#e" x="500"/><use href="#e" x="600"/><use href="#e" x="650"/><use href="#e" x="700"/></g>
+</defs><use href="#f"/></svg>

@@ -211,7 +211,9 @@ jobs:
 
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
+          workspaces: |
+            src-tauri -> target
+            kehikko-page -> target
           key: ${{ matrix.target }}
 
       # kehikko depends on the public protocol through git+ssh URLs; a runner
@@ -228,6 +230,14 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/src-tauri/binaries"
           bun run build:sidecar --target ${{ matrix.bun_target }} \
             --out "$GITHUB_WORKSPACE/src-tauri/binaries/kehikko-host-${{ matrix.target }}"
+
+      # The second externalBin (tauri.bundled.conf.json): the window a page is shown in on its
+      # own (kehikko-page/). Tauri signs it and notarizes it with the app, like the host.
+      - name: Build the page helper
+        run: |
+          bash dev/build-page.sh ${{ matrix.target }}
+          size="$(wc -c < src-tauri/binaries/kehikko-page-${{ matrix.target }} | tr -d ' ')"
+          { echo '### Page helper (${{ matrix.target }})'; echo; echo "kehikko-page: $size bytes before signing"; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install the Tauri CLI
         run: npm ci

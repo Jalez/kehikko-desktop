@@ -1,0 +1,2 @@
+<!doctype html><meta charset="utf-8"><h1>This page takes 50 MB more ten times a second</h1><p id="n"></p>
+<script>const held=[];setInterval(()=>{held.push(new Uint8Array(50e6).fill(held.length));n.textContent=held.length*50+' MB'},100)</script>

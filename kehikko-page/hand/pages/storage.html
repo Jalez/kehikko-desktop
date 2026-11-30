@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><title>Nothing is kept</title><h1>Open this twice. Every line must say nothing was kept, both times.</h1><pre id="out"></pre>
+<script>
+const say=t=>{out.textContent+=t+'\n'}
+try{say('localStorage: '+(localStorage.getItem('k')||'nothing kept'));localStorage.setItem('k','KEPT')}catch(e){say('localStorage: nothing kept ('+e.name+')')}
+try{say('cookie: '+(document.cookie||'nothing kept'));document.cookie='k=KEPT; max-age=99999'}catch(e){say('cookie: nothing kept ('+e.name+')')}
+try{const r=indexedDB.open('k');r.onupgradeneeded=()=>say('IndexedDB: nothing kept');r.onsuccess=()=>say('IndexedDB opened');r.onerror=()=>say('IndexedDB: nothing kept (refused)')}catch(e){say('IndexedDB: nothing kept ('+e.name+')')}
+try{caches.open('k').then(()=>say('caches opened'),e=>say('caches: nothing kept ('+e.name+')'))}catch(e){say('caches: nothing kept ('+e.name+')')}
+say('window.name: '+(window.name||'nothing kept'));try{window.name='KEPT'}catch(e){}
+</script>

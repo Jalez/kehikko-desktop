@@ -133,6 +133,20 @@ which are told once, at their next prompt after the update (module protocol
   `FOR_AGENTS.md`, in the same PR, under the same rules plus the host's own (no
   module or vendor named). Not in the PR's `## Release note`.
 
+## The page helper
+
+- `kehikko-page/` shows one page in a window of its own; the host starts it from
+  `KEHIKKO_PAGE_HELPER`. The contract is docs/README.md, "The page helper".
+- It FAILS CLOSED: every protection is set before the page is asked for and read
+  back (`must`, `protections` in `src/window.rs`), and one that is not on ends it
+  without a window. A new protection goes on that list. Never make one best effort.
+- A yes-or-no goes in `src/decide.rs`, as a plain function with tests; `window.rs`
+  only asks. Menus and navigations are lists of what is allowed.
+- No wry, no Tauri, no crate that is not in `tests/dependencies.rs`, no network
+  code, no scripts or message handlers of ours, no arguments, nothing kept.
+- Agents never start it with a whole message: it opens a window. The tests send
+  none, and `hand/` (`HAND-TESTS.md`) is for a person.
+
 ## Versions follow semver
 
 Kehikot, every module and the protocol follow Semantic Versioning, and CI
