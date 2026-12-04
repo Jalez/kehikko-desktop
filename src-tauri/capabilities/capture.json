@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "capture",
+  "description": "A picture of part of this app's own web view, for the host's feedback dialog: whether the shell can take one (capture_available) and take one of a rect (capture_region). Granted to the host's own origin and to no other — never to a module's frame — and to the one window this app has. A host on a configured port gets the same grant at runtime (`capture::serve_on`).",
+  "windows": [
+    "main"
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:4170",
+      "http://localhost:4170",
+      "http://127.0.0.1:4181",
+      "http://localhost:4181"
+    ]
+  },
+  "permissions": [
+    "allow-capture"
+  ]
+}
