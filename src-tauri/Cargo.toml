@@ -18,6 +18,10 @@ tauri = { version = "2", features = [] }
 libc = "0.2"
 tauri-plugin-updater = "2"
 serde_json = "1"
+# The capture's PNG goes back to the page as base64 (`src/capture.rs`). Already
+# in the tree at this major (the updater's HTTP client uses it), so nothing new
+# is built.
+base64 = "0.22"
 
 # Objective-C message sending, for exactly one call: the WebKit SPI in
 # `src/rendering.rs` that stops the page freezing when another app is frontmost.
@@ -41,6 +45,16 @@ serde_json = "1"
 # nothing at the call site is a dependency to leave out.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+
+# The window capture in `src/capture.rs`: `WKWebView.takeSnapshot(with:)`, a
+# public API with a completion block, which comes out as an `NSImage` to write
+# as PNG. Unlike the one private selector above, these are in the generated
+# bindings, so they are used typed. All four crates are already in the tree at
+# these versions through wry; only the features named here are added.
+block2 = "0.6"
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "objc2-core-foundation", "block2", "WKWebView", "WKSnapshotConfiguration"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSResponder", "NSView", "NSImage", "NSImageRep", "NSBitmapImageRep"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSString"] }
 
 # The menu library Tauri itself uses, at the version it uses: a test reads the
 # menu item's chord with it, as Tauri will. Nothing ships from here.

@@ -22,8 +22,12 @@
 //! and `apply_update`, in `update.rs`): the host's Updates menu is the one
 //! place a person sees updates, so it has to be able to ask what the app is
 //! doing and to press "restart", and nothing but this program can install an
-//! app update. Talk yourself out of the next one before you add it.
+//! app update. Talk yourself out of the next one before you add it. The third
+//! is the feedback dialog's screenshot (`capture_available`, `capture_region`,
+//! in `capture.rs`): a module is another site's frame, a page cannot read its
+//! pixels, and only the program that owns the window can take that picture.
 
+mod capture;
 mod host;
 mod links;
 #[cfg(target_os = "macos")]
@@ -106,7 +110,9 @@ pub fn run() {
             remember_theme,
             update::update_status,
             update::check_for_update,
-            update::apply_update
+            update::apply_update,
+            capture::capture_available,
+            capture::capture_region
         ])
         .setup(move |app| {
             let plan = host::plan();
@@ -123,6 +129,9 @@ pub fn run() {
                 grant_update_commands_to(app, page_port);
             }
             update::start(app.handle(), updates);
+
+            // The feedback screenshot, on a configured port too. See `capture.rs`.
+            capture::serve_on(app, page_port);
 
             // Read before the window is built, because it decides the very
             // first frame. See `theme.rs`: this is an echo of the host's

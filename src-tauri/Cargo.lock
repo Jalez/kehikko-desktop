@@ -1741,9 +1741,14 @@ dependencies = [
 name = "kehikko-desktop"
 version = "0.1.88"
 dependencies = [
+ "base64 0.22.1",
+ "block2",
  "libc",
  "muda",
  "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-web-kit",
  "serde_json",
  "tauri",
  "tauri-build",
