@@ -68,7 +68,7 @@
 //!
 //! Granted the way `remember_theme` is — `permissions/update.toml`,
 //! `capabilities/update.json`, window `main`, the host's loopback origins only
-//! (plus the configured port, at runtime: `grant_update_commands_to` in lib.rs).
+//! (plus the configured port, at runtime: `grant_commands_to` in lib.rs).
 //!
 //! Down, to the page — on every change, the shell evaluates
 //!

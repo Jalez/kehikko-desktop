@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "lid",
+  "description": "Keep working with the lid closed, for the host's Settings › This computer: the setting as the machine has it (lid_status), and a press on it (set_lid). Granted to the host's own origin and to no other, and to the one window this app has. A host on a configured port gets the same grant at runtime (`grant_commands_to` in lib.rs).",
+  "windows": [
+    "main"
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:4170",
+      "http://localhost:4170",
+      "http://127.0.0.1:4181",
+      "http://localhost:4181"
+    ]
+  },
+  "permissions": [
+    "allow-lid"
+  ]
+}

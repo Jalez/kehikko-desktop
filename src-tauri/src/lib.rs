@@ -22,9 +22,14 @@
 //! and `apply_update`, in `update.rs`): the host's Updates menu is the one
 //! place a person sees updates, so it has to be able to ask what the app is
 //! doing and to press "restart", and nothing but this program can install an
-//! app update. Talk yourself out of the next one before you add it.
+//! app update. The third is "Keep working with the lid closed" (`lid_status`
+//! and `set_lid`, in `lid.rs`): it changes the machine, and only the process
+//! that owns the app's lifetime can promise to change it back on quit and
+//! check for a leftover on start. Talk yourself out of the next one before you
+//! add it.
 
 mod host;
+mod lid;
 mod links;
 #[cfg(target_os = "macos")]
 mod menu;
@@ -106,7 +111,9 @@ pub fn run() {
             remember_theme,
             update::update_status,
             update::check_for_update,
-            update::apply_update
+            update::apply_update,
+            lid::lid_status,
+            lid::set_lid
         ])
         .setup(move |app| {
             let plan = host::plan();
@@ -120,9 +127,15 @@ pub fn run() {
             // their own build. See `update.rs`.
             let updates = update::mode(matches!(plan, host::Plan::Bundled { .. }));
             if updates != update::Mode::Off {
-                grant_update_commands_to(app, page_port);
+                grant_commands_to(app, page_port, "update-configured-port", "allow-update");
             }
             update::start(app.handle(), updates);
+
+            // "Keep working with the lid closed": first, put back what a crash
+            // or a power cut left behind; then keep the machine where the
+            // setting says. See `lid.rs`.
+            grant_commands_to(app, page_port, "lid-configured-port", "allow-lid");
+            lid::start();
 
             // Read before the window is built, because it decides the very
             // first frame. See `theme.rs`: this is an echo of the host's
@@ -264,6 +277,8 @@ pub fn run() {
             // host being stopped lives inside the bundle being replaced.
             if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
                 reap();
+                // The Mac goes back to sleeping with its lid closed. See `lid.rs`.
+                lid::quit();
                 update::install_pending(app);
             }
             // Last, when this quit is a restart: the new copy. See `relaunch.rs`.
@@ -546,6 +561,7 @@ fn watch_for_restart(handle: tauri::AppHandle) {
         if file.exists() {
             let _ = std::fs::remove_file(&file);
             reap();
+            lid::quit();
             // A downloaded app update rides along, so the copy that comes back
             // is the new version.
             update::install_pending(&handle);
@@ -660,26 +676,26 @@ fn remember_theme(app: tauri::AppHandle, theme: String) {
     }
 }
 
-/// Grant the updater's three commands to the port the host is actually on,
-/// when that is not one `capabilities/update.json` already names.
+/// Grant a permission's commands to the port the host is actually on, when
+/// that is not one the static capabilities already name.
 ///
-/// The static capability names 4170 (the bundled host) and 4181 (a checkout),
-/// as `theme.json` does. But the bundled host's port is configurable
-/// (`$KEHIKKO_PORT`, `{"port": …}`), and an Updates menu on 4171 whose
-/// "restart" is refused is worse than none. So the one origin this window
-/// will show the host on is added at runtime — the same three commands, the same
-/// window, one more loopback origin, decided by this program and not by the
-/// page.
-fn grant_update_commands_to(app: &tauri::App, port: u16) {
+/// The static capabilities (`update.json`, `lid.json`) name 4170 (the bundled
+/// host) and 4181 (a checkout), as `theme.json` does. But the bundled host's
+/// port is configurable (`$KEHIKKO_PORT`, `{"port": …}`), and an Updates menu
+/// on 4171 whose "restart" is refused is worse than none. So the one origin
+/// this window will show the host on is added at runtime — the same commands,
+/// the same window, one more loopback origin, decided by this program and not
+/// by the page.
+fn grant_commands_to(app: &tauri::App, port: u16, identifier: &str, permission: &str) {
     if port == 4170 || port == 4181 {
         return;
     }
-    let capability = tauri::ipc::CapabilityBuilder::new("update-configured-port")
+    let capability = tauri::ipc::CapabilityBuilder::new(identifier)
         .window("main")
         .remote(format!("http://127.0.0.1:{port}"))
         .remote(format!("http://localhost:{port}"))
-        .permission("allow-update");
+        .permission(permission);
     if let Err(e) = app.add_capability(capability) {
-        eprintln!("kehikko-desktop: could not grant the update commands to port {port}: {e}");
+        eprintln!("kehikko-desktop: could not grant {permission} to port {port}: {e}");
     }
 }

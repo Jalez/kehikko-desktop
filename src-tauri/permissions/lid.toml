@@ -1,0 +1,16 @@
+#  "Keep working with the lid closed": its two commands, made nameable. See
+#  `theme.toml` for why an application command needs a permission file before
+#  any page can reach it.
+#
+#  `lid_status` only reads. `set_lid` takes two optional booleans and nothing
+#  else: whether the setting is on, and "Only on power". The command never
+#  passes text to the machine — the one value it asks macOS for is a digit this
+#  shell chooses — and every change to the machine goes through macOS's own
+#  admin prompt, which the person answers. So the most a confused or hostile
+#  caller on the host's origin achieves is putting that prompt in front of the
+#  person, who can decline it.
+
+[[permission]]
+identifier = "allow-lid"
+description = "Allows the host's page to read and change the keep-working-with-the-lid-closed setting."
+commands.allow = ["lid_status", "set_lid"]
