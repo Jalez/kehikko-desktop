@@ -219,7 +219,7 @@ fn main() {
                 .initialization_script(kehikko_desktop_lib::titlebar_script())
                 .on_page_load(|webview, _| {
                     let on = webview.is_fullscreen().unwrap_or(false);
-                    let _ = webview.eval(&kehikko_desktop_lib::fullscreen_script(on));
+                    let _ = webview.eval(kehikko_desktop_lib::fullscreen_script(on));
                 });
             #[cfg(target_os = "macos")]
             {

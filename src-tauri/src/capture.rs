@@ -32,8 +32,8 @@
 //!
 //! - **Who may call.** `permissions/capture.toml` makes the two commands
 //!   nameable and `capabilities/capture.json` grants them to window `main` at the
-//!   host's loopback origins only (and `serve_on` adds the one configured port
-//!   at runtime, as the updater does). Tauri judges a remote call by the origin
+//!   host's loopback origins only (and `grant_commands_to` in `lib.rs` adds the
+//!   one configured port at runtime, as for the updater and the lid). Tauri judges a remote call by the origin
 //!   of the frame that sent it, so a module's frame — another port — is refused,
 //!   and a module has no `__TAURI_INTERNALS__` or invoke key to call with in the
 //!   first place. On top of that, `capture_region` itself refuses unless the call
@@ -50,12 +50,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use crate::GRANTED_PORTS;
+
 /// What `capture_available` says. The page wants at least this.
 pub const VERSION: u32 = 1;
-
-/// The ports the host's page is served on that `capabilities/capture.json`
-/// names: 4170 for the host this app carries, 4181 for a checkout.
-const HOST_PORTS: [u16; 2] = [4170, 4181];
 
 /// How far past the view's edge a rect may reach and still be taken, in CSS
 /// pixels. The page rounds `getBoundingClientRect` to whole pixels, so a
@@ -67,7 +65,7 @@ const ROUNDING: f64 = 1.0;
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// The port this window shows the host's page on, when it is not one of
-/// `HOST_PORTS`. Set once, in `serve_on`.
+/// `GRANTED_PORTS`. Set once, in `serve_on`.
 static PAGE_PORT: OnceLock<u16> = OnceLock::new();
 
 /// Whether a picture is being taken now.
@@ -98,7 +96,12 @@ pub struct Region {
 /// least a pixel each way, and end inside it (within `ROUNDING`, which is
 /// trimmed). That also bounds it: nothing larger than the window is taken.
 pub fn region(asked: Asked, view: (f64, f64), zoom: f64) -> Result<Region, String> {
-    let Asked { x, y, width, height } = asked;
+    let Asked {
+        x,
+        y,
+        width,
+        height,
+    } = asked;
     if ![x, y, width, height].iter().all(|n| n.is_finite()) {
         return Err("The region to capture was not four numbers.".into());
     }
@@ -122,7 +125,12 @@ pub fn region(asked: Asked, view: (f64, f64), zoom: f64) -> Result<Region, Strin
     }
     let width = width.min(wide - x);
     let height = height.min(tall - y);
-    Ok(Region { x: x * zoom, y: y * zoom, width: width * zoom, height: height * zoom })
+    Ok(Region {
+        x: x * zoom,
+        y: y * zoom,
+        width: width * zoom,
+        height: height * zoom,
+    })
 }
 
 /// Whether `url` is the host's page: plain http on loopback, on a port the host
@@ -130,7 +138,9 @@ pub fn region(asked: Asked, view: (f64, f64), zoom: f64) -> Result<Region, Strin
 pub fn host_origin(url: &tauri::Url, page_port: Option<u16>) -> bool {
     url.scheme() == "http"
         && matches!(url.host_str(), Some("127.0.0.1") | Some("localhost"))
-        && url.port().is_some_and(|port| HOST_PORTS.contains(&port) || Some(port) == page_port)
+        && url
+            .port()
+            .is_some_and(|port| GRANTED_PORTS.contains(&port) || Some(port) == page_port)
 }
 
 /// Whether a call may take a picture: it came to window `main`, that window
@@ -152,28 +162,20 @@ pub fn caller_allowed(
     }
     match origin {
         None => true,
-        Some(origin) => origin.parse::<tauri::Url>().is_ok_and(|url| host_origin(&url, page_port)),
+        Some(origin) => origin
+            .parse::<tauri::Url>()
+            .is_ok_and(|url| host_origin(&url, page_port)),
     }
 }
 
-/// Grant the two commands to the port the host is actually on, when that is
-/// not one `capabilities/capture.json` already names, and remember it for
-/// `caller_allowed`. The same reasoning as `grant_update_commands_to` in
-/// `lib.rs`: the bundled host's port is configurable, and a dialog on 4171
-/// whose capture is refused would say "not available" for no reason.
-pub fn serve_on(app: &tauri::App, port: u16) {
-    use tauri::Manager as _;
-    if HOST_PORTS.contains(&port) {
-        return;
-    }
-    let _ = PAGE_PORT.set(port);
-    let capability = tauri::ipc::CapabilityBuilder::new("capture-configured-port")
-        .window("main")
-        .remote(format!("http://127.0.0.1:{port}"))
-        .remote(format!("http://localhost:{port}"))
-        .permission("allow-capture");
-    if let Err(e) = app.add_capability(capability) {
-        eprintln!("kehikko-desktop: could not grant the capture commands to port {port}: {e}");
+/// Remember the port the host is actually on, when that is not one of
+/// `GRANTED_PORTS`, for `caller_allowed`. Tauri's grant for that port is
+/// `grant_commands_to` in `lib.rs`, as for the updater and the lid: the bundled
+/// host's port is configurable, and a dialog on 4171 whose capture is refused
+/// would say "not available" for no reason.
+pub fn serve_on(port: u16) {
+    if !GRANTED_PORTS.contains(&port) {
+        let _ = PAGE_PORT.set(port);
     }
 }
 
@@ -198,15 +200,28 @@ pub async fn capture_region(
     width: f64,
     height: f64,
 ) -> Result<serde_json::Value, String> {
-    let origin = request.headers().get("Origin").map(|v| v.to_str().unwrap_or("\u{0}"));
+    let origin = request
+        .headers()
+        .get("Origin")
+        .map(|v| v.to_str().unwrap_or("\u{0}"));
     let shown = webview.url().ok();
-    if !caller_allowed(webview.label(), shown.as_ref(), origin, PAGE_PORT.get().copied()) {
+    if !caller_allowed(
+        webview.label(),
+        shown.as_ref(),
+        origin,
+        PAGE_PORT.get().copied(),
+    ) {
         return Err("Only Kehikot's own page can ask for a picture of the window.".into());
     }
     if TAKING.swap(true, Ordering::SeqCst) {
         return Err("A picture is already being taken.".into());
     }
-    let asked = Asked { x, y, width, height };
+    let asked = Asked {
+        x,
+        y,
+        width,
+        height,
+    };
     let said = tauri::async_runtime::spawn_blocking(move || take(&webview, asked))
         .await
         .unwrap_or_else(|_| Err("The app could not take the picture.".into()));
@@ -300,7 +315,9 @@ unsafe fn png_of(
     use objc2_foundation::NSDictionary;
 
     let Some(image) = image else {
-        let why = error.map(|e| e.localizedDescription().to_string()).unwrap_or_default();
+        let why = error
+            .map(|e| e.localizedDescription().to_string())
+            .unwrap_or_default();
         return Err(if why.is_empty() {
             "WebKit took no picture.".into()
         } else {
@@ -309,12 +326,15 @@ unsafe fn png_of(
     };
     // TIFF first because it carries the image at its pixel size, which a
     // bitmap rep can then write out as PNG.
-    let tiff = image.TIFFRepresentation().ok_or("The picture could not be read.")?;
-    let bitmap = NSBitmapImageRep::imageRepWithData(&tiff).ok_or("The picture could not be read.")?;
+    let tiff = image
+        .TIFFRepresentation()
+        .ok_or("The picture could not be read.")?;
+    let bitmap =
+        NSBitmapImageRep::imageRepWithData(&tiff).ok_or("The picture could not be read.")?;
     let png = unsafe {
         bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
     }
-        .ok_or("The picture could not be made into a PNG.")?;
+    .ok_or("The picture could not be made into a PNG.")?;
     Ok(png.to_vec())
 }
 
@@ -323,7 +343,12 @@ mod tests {
     use super::*;
 
     fn asked(x: f64, y: f64, width: f64, height: f64) -> Asked {
-        Asked { x, y, width, height }
+        Asked {
+            x,
+            y,
+            width,
+            height,
+        }
     }
 
     fn url(s: &str) -> tauri::Url {
@@ -336,9 +361,19 @@ mod tests {
     fn a_region_inside_the_view_is_taken_as_asked() {
         assert_eq!(
             region(asked(10.0, 20.0, 300.0, 200.0), VIEW, 1.0),
-            Ok(Region { x: 10.0, y: 20.0, width: 300.0, height: 200.0 })
+            Ok(Region {
+                x: 10.0,
+                y: 20.0,
+                width: 300.0,
+                height: 200.0
+            })
         );
-        assert_eq!(region(asked(0.0, 0.0, 1440.0, 900.0), VIEW, 1.0).unwrap().width, 1440.0);
+        assert_eq!(
+            region(asked(0.0, 0.0, 1440.0, 900.0), VIEW, 1.0)
+                .unwrap()
+                .width,
+            1440.0
+        );
     }
 
     #[test]
@@ -346,7 +381,12 @@ mod tests {
         // At 125% the 1440-point view is 1152 CSS pixels wide.
         assert_eq!(
             region(asked(100.0, 40.0, 400.0, 200.0), VIEW, 1.25),
-            Ok(Region { x: 125.0, y: 50.0, width: 500.0, height: 250.0 })
+            Ok(Region {
+                x: 125.0,
+                y: 50.0,
+                width: 500.0,
+                height: 250.0
+            })
         );
         assert!(region(asked(0.0, 0.0, 1440.0, 900.0), VIEW, 1.25).is_err());
     }
@@ -378,14 +418,21 @@ mod tests {
             asked(1440.0, 0.0, 1.0, 1.0),
             asked(0.0, 900.0, 1.0, 1.0),
         ] {
-            assert!(region(a, VIEW, 1.0).unwrap_err().contains("outside"), "{a:?}");
+            assert!(
+                region(a, VIEW, 1.0).unwrap_err().contains("outside"),
+                "{a:?}"
+            );
         }
     }
 
     #[test]
     fn an_empty_or_nonsense_region_is_refused() {
-        assert!(region(asked(0.0, 0.0, 0.0, 10.0), VIEW, 1.0).unwrap_err().contains("empty"));
-        assert!(region(asked(0.0, 0.0, 10.0, 0.5), VIEW, 1.0).unwrap_err().contains("empty"));
+        assert!(region(asked(0.0, 0.0, 0.0, 10.0), VIEW, 1.0)
+            .unwrap_err()
+            .contains("empty"));
+        assert!(region(asked(0.0, 0.0, 10.0, 0.5), VIEW, 1.0)
+            .unwrap_err()
+            .contains("empty"));
         assert!(region(asked(0.0, 0.0, -10.0, 10.0), VIEW, 1.0).is_err());
         for n in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert!(region(asked(n, 0.0, 10.0, 10.0), VIEW, 1.0).is_err());
@@ -416,13 +463,13 @@ mod tests {
     #[test]
     fn a_module_or_anything_else_is_not() {
         for s in [
-            "http://127.0.0.1:20300/",          // a module's port
-            "http://127.0.0.1:4171/",           // a port this window is not showing the host on
+            "http://127.0.0.1:20300/", // a module's port
+            "http://127.0.0.1:4171/",  // a port this window is not showing the host on
             "https://127.0.0.1:4170/",
             "http://example.com:4170/",
             "http://127.0.0.2:4170/",
             "http://127.0.0.1/",
-            "tauri://localhost/index.html",     // the waiting room
+            "tauri://localhost/index.html", // the waiting room
             "file:///Users/x/index.html",
         ] {
             assert!(!host_origin(&url(s), Some(4172)), "{s}");
@@ -433,24 +480,99 @@ mod tests {
     fn only_the_hosts_page_in_the_main_window_may_ask() {
         let host = url("http://127.0.0.1:4170/");
         assert!(caller_allowed("main", Some(&host), None, None));
-        assert!(caller_allowed("main", Some(&host), Some("http://127.0.0.1:4170"), None));
+        assert!(caller_allowed(
+            "main",
+            Some(&host),
+            Some("http://127.0.0.1:4170"),
+            None
+        ));
 
         // Another window, or none showing anything known.
         assert!(!caller_allowed("other", Some(&host), None, None));
         assert!(!caller_allowed("main", None, None, None));
         // The window has gone somewhere else than the host's page.
-        assert!(!caller_allowed("main", Some(&url("http://127.0.0.1:20300/")), None, None));
-        assert!(!caller_allowed("main", Some(&url("tauri://localhost/index.html")), None, None));
+        assert!(!caller_allowed(
+            "main",
+            Some(&url("http://127.0.0.1:20300/")),
+            None,
+            None
+        ));
+        assert!(!caller_allowed(
+            "main",
+            Some(&url("tauri://localhost/index.html")),
+            None,
+            None
+        ));
         // The request came from a module's frame on the host's page.
-        assert!(!caller_allowed("main", Some(&host), Some("http://127.0.0.1:20300"), None));
+        assert!(!caller_allowed(
+            "main",
+            Some(&host),
+            Some("http://127.0.0.1:20300"),
+            None
+        ));
         assert!(!caller_allowed("main", Some(&host), Some("null"), None));
         assert!(!caller_allowed("main", Some(&host), Some(""), None));
+        // An Origin header that is not text (`capture_region` reads it as NUL).
+        assert!(!caller_allowed("main", Some(&host), Some("\u{0}"), None));
+    }
+
+    #[test]
+    fn a_host_on_a_configured_port_may_ask_and_only_on_that_port() {
+        let host = url("http://localhost:4171/");
+        assert!(caller_allowed(
+            "main",
+            Some(&host),
+            Some("http://localhost:4171"),
+            Some(4171)
+        ));
+        assert!(caller_allowed("main", Some(&host), None, Some(4171)));
+        // Not remembered: 4171 is nobody's.
+        assert!(!caller_allowed("main", Some(&host), None, None));
+        // Remembered, but the page or the request is on another port.
+        assert!(!caller_allowed(
+            "main",
+            Some(&url("http://localhost:4172/")),
+            None,
+            Some(4171)
+        ));
+        assert!(!caller_allowed(
+            "main",
+            Some(&host),
+            Some("http://localhost:4172"),
+            Some(4171)
+        ));
+        // The fixed ports stay the host's alongside it.
+        assert!(caller_allowed(
+            "main",
+            Some(&url("http://127.0.0.1:4181/")),
+            None,
+            Some(4171)
+        ));
+    }
+
+    #[test]
+    fn rounding_is_trimmed_in_css_pixels_before_zoom() {
+        // At 200% the 1440x900-point view is 720x450 CSS pixels.
+        let r = region(asked(620.0, 350.0, 101.0, 100.5), VIEW, 2.0).unwrap();
+        assert_eq!(
+            r,
+            Region {
+                x: 1240.0,
+                y: 700.0,
+                width: 200.0,
+                height: 200.0
+            }
+        );
+        assert!(region(asked(620.0, 350.0, 102.0, 10.0), VIEW, 2.0).is_err());
     }
 
     #[test]
     fn capture_says_version_one() {
         if cfg!(target_os = "macos") {
-            assert_eq!(capture_available().unwrap(), serde_json::json!({ "version": 1 }));
+            assert_eq!(
+                capture_available().unwrap(),
+                serde_json::json!({ "version": 1 })
+            );
         } else {
             assert!(capture_available().is_err());
         }
@@ -473,7 +595,10 @@ mod tests {
             .lines()
             .filter(|l| l.trim_start().starts_with("commands.allow"))
             .collect();
-        assert_eq!(allow, vec![r#"commands.allow = ["capture_available", "capture_region"]"#]);
+        assert_eq!(
+            allow,
+            vec![r#"commands.allow = ["capture_available", "capture_region"]"#]
+        );
         assert!(toml.contains(r#"identifier = "allow-capture""#));
         assert!(!toml.contains("commands.deny"));
 
@@ -492,13 +617,32 @@ mod tests {
         for u in &urls {
             assert!(host_origin(u, None), "{u}");
         }
-        for (name, text) in [
-            ("theme", include_str!("../capabilities/theme.json")),
-            ("update", include_str!("../capabilities/update.json")),
-            ("titlebar", include_str!("../capabilities/titlebar.json")),
-        ] {
-            assert!(!text.contains("allow-capture"), "{name} also grants capture");
+        // Every other capability file, whatever it is called: none grants capture.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut others = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.file_name() == Some("capture.json".as_ref()) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                !text.contains("allow-capture"),
+                "{} also grants capture",
+                path.display()
+            );
+            assert!(
+                !text.contains("capture_"),
+                "{} names a capture command",
+                path.display()
+            );
+            others += 1;
         }
+        assert!(
+            others >= 3,
+            "read {others} other capability files in {}",
+            dir.display()
+        );
     }
 
     /// The commands are registered, and the runtime grant names the same permission.
@@ -507,6 +651,9 @@ mod tests {
         let lib = include_str!("lib.rs");
         assert!(lib.contains("capture::capture_available"));
         assert!(lib.contains("capture::capture_region"));
-        assert!(lib.contains("capture::serve_on(app, page_port)"));
+        assert!(lib.contains("capture::serve_on(page_port)"));
+        assert!(lib.contains(
+            r#"grant_commands_to(app, page_port, "capture-configured-port", "allow-capture")"#
+        ));
     }
 }

@@ -259,55 +259,6 @@ pub fn ports_in(text: &str) -> Vec<u16> {
     out
 }
 
-#[cfg(test)]
-mod port_tests {
-    use super::*;
-
-    #[test]
-    fn takes_4170_when_free() {
-        assert_eq!(choose_port(&[], |_| Seat::Free, || Some(50000)), 4170);
-    }
-
-    #[test]
-    fn adopts_a_host_already_on_4170() {
-        assert_eq!(choose_port(&[], |p| if p == 4170 { Seat::Host } else { Seat::Free }, || None), 4170);
-    }
-
-    #[test]
-    fn moves_up_the_range_past_something_else() {
-        assert_eq!(choose_port(&[], |p| if p == 4170 { Seat::Taken } else { Seat::Free }, || None), 4171);
-    }
-
-    #[test]
-    fn skips_a_checkouts_ports_and_registered_ones() {
-        let seat = |p: u16| if p < 4180 { Seat::Taken } else { Seat::Free };
-        assert_eq!(choose_port(&[], seat, || None), 4182);
-        assert_eq!(choose_port(&[4182, 4183], seat, || None), 4184);
-    }
-
-    #[test]
-    fn never_a_module_port_when_the_range_is_full() {
-        // The whole range held: the system's choice, never a port a module names.
-        assert_eq!(choose_port(&[], |_| Seat::Taken, || Some(53111)), 53111);
-        assert_eq!(choose_port(&[8010], |_| Seat::Taken, || Some(8010)), BUNDLED_PORT);
-        for p in choose_port_candidates() {
-            assert!(!(7800..=9100).contains(&p));
-        }
-    }
-
-    fn choose_port_candidates() -> Vec<u16> {
-        HOST_PORTS.collect()
-    }
-
-    #[test]
-    fn reads_ports_from_registrations() {
-        let text = r#"{ "id": "kehikot.claude", "url": "http://127.0.0.1:8011", "dir": "/x" }"#;
-        assert_eq!(ports_in(text), vec![8011]);
-        assert_eq!(ports_in("url: http://localhost:7920\n"), vec![7920]);
-        assert!(ports_in("{}").is_empty());
-    }
-}
-
 /// The variable that tells a host we started where to ask for a restart.
 ///
 /// A file rather than an exit code: the child we hold is Vite (`run.sh` ends in
@@ -640,5 +591,54 @@ pub fn stop_group(pgid: i32) {
 pub fn kill_group(pgid: i32) {
     unsafe {
         libc::killpg(pgid, libc::SIGKILL);
+    }
+}
+
+#[cfg(test)]
+mod port_tests {
+    use super::*;
+
+    #[test]
+    fn takes_4170_when_free() {
+        assert_eq!(choose_port(&[], |_| Seat::Free, || Some(50000)), 4170);
+    }
+
+    #[test]
+    fn adopts_a_host_already_on_4170() {
+        assert_eq!(choose_port(&[], |p| if p == 4170 { Seat::Host } else { Seat::Free }, || None), 4170);
+    }
+
+    #[test]
+    fn moves_up_the_range_past_something_else() {
+        assert_eq!(choose_port(&[], |p| if p == 4170 { Seat::Taken } else { Seat::Free }, || None), 4171);
+    }
+
+    #[test]
+    fn skips_a_checkouts_ports_and_registered_ones() {
+        let seat = |p: u16| if p < 4180 { Seat::Taken } else { Seat::Free };
+        assert_eq!(choose_port(&[], seat, || None), 4182);
+        assert_eq!(choose_port(&[4182, 4183], seat, || None), 4184);
+    }
+
+    #[test]
+    fn never_a_module_port_when_the_range_is_full() {
+        // The whole range held: the system's choice, never a port a module names.
+        assert_eq!(choose_port(&[], |_| Seat::Taken, || Some(53111)), 53111);
+        assert_eq!(choose_port(&[8010], |_| Seat::Taken, || Some(8010)), BUNDLED_PORT);
+        for p in choose_port_candidates() {
+            assert!(!(7800..=9100).contains(&p));
+        }
+    }
+
+    fn choose_port_candidates() -> Vec<u16> {
+        HOST_PORTS.collect()
+    }
+
+    #[test]
+    fn reads_ports_from_registrations() {
+        let text = r#"{ "id": "kehikot.claude", "url": "http://127.0.0.1:8011", "dir": "/x" }"#;
+        assert_eq!(ports_in(text), vec![8011]);
+        assert_eq!(ports_in("url: http://localhost:7920\n"), vec![7920]);
+        assert!(ports_in("{}").is_empty());
     }
 }
