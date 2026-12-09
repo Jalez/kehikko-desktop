@@ -162,6 +162,30 @@ jobs:
             echo "Writes no agent door config; nothing to check."
           fi
 
+      # An installed module runs its built page over serve.ts, never a dev
+      # server: a release's ready-built bundle starts serve.ts and nothing else,
+      # and a module whose `start` is Vite has no bundle, so it is installed
+      # from git with every dev dependency and runs Node and esbuild for as long
+      # as it is open. `kehikot-check-serving` (protocol 2.97.0) holds that
+      # from 2.147.0: a `start` that runs a dev server fails here. Its older
+      # rule, a server that binds a port its own way, is warned, not failed,
+      # while modules that predate the check still do (browser, queue).
+      - name: Start serves the built page, not a dev server
+        shell: bash
+        run: |
+          check=node_modules/kehikot-module-protocol/bin/check-serving.ts
+          if [ ! -f "$check" ]; then
+            echo "The module's protocol is older than 2.97.0; nothing to run."
+            exit 0
+          fi
+          said="$(bun "$check" . 2>&1)" && { echo "$said"; exit 0; }
+          echo "$said"
+          if printf '%s\n' "$said" | grep -q '^  - package\.json:'; then
+            printf '%s\n' "$said" | grep '^  - package\.json:' | sed 's/^  - /::error file=package.json::/'
+            exit 1
+          fi
+          printf '%s\n' "$said" | grep '^  - ' | sed 's/^  - /::warning::/'
+
       # A page asks its own server through `ask`, `follow` or `subscribe`
       # (protocol 2.106.0 resolves `./api/...` against the module's origin
       # root). A raw `fetch('./api/...')` or `new EventSource('./api/...')`

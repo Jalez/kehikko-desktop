@@ -164,7 +164,10 @@ workflow_call`) from its own `.github/workflows/ci.yml`, on `pull_request` and
 on a push to `main`, at `@main`. On a pull request it first checks the version
 against its kind ("Versions follow semver"). It installs with `--frozen-lockfile`, then runs
 `bun run typecheck` (else `bunx tsc --noEmit` when there is a tsconfig),
-`bun test` and `bun run build`, skipping what a module lacks. Inputs, all
+`bun test` and `bun run build`, skipping what a module lacks. It also runs the
+module's own protocol checks; `kehikot-check-serving` fails a module whose
+`start` runs a dev server (protocol 2.147.0) and only warns on its older
+port rule. Inputs, all
 optional: `runners` (a JSON list, `["ubuntu-latest"]` by default; add
 `"macos-latest"` for a module whose tests need a Mac), `env` (NAME=value lines
 for the steps, e.g. `CI=1`) and `bun-version`. A private repository of another
