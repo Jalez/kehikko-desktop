@@ -441,6 +441,7 @@ pub fn start(dir: &Path, script: &Path, api_port: u16) -> std::io::Result<Child>
         .env(ORIGIN_VAR, origin_value(api_port + 1))
         .env(RESTART_VAR, restart_file())
         .env(APP_VERSION_VAR, env!("CARGO_PKG_VERSION"))
+        .envs(crate::network::for_host())
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
@@ -461,6 +462,9 @@ pub fn start(dir: &Path, script: &Path, api_port: u16) -> std::io::Result<Child>
 /// nothing relative to its working directory (project data lives under each
 /// project's `.kehikot/`). `PATH` is still augmented: the host itself needs no
 /// toolchain, but the modules it starts are checkouts run with bun and git.
+///
+/// Both starts carry the work network (`network::for_host`): the system's
+/// proxy, loopback always kept out of it, and the system's certificates.
 pub fn start_sidecar(binary: &Path, port: u16) -> std::io::Result<Child> {
     let mut cmd = Command::new(binary);
     cmd.current_dir(home())
@@ -469,8 +473,11 @@ pub fn start_sidecar(binary: &Path, port: u16) -> std::io::Result<Child> {
         .env(ORIGIN_VAR, origin_value(port))
         .env(RESTART_VAR, restart_file())
         .env(APP_VERSION_VAR, env!("CARGO_PKG_VERSION"))
+        .envs(crate::network::for_host())
         .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
+        // Read by `ready::watch`, which passes every line on to our stdout and
+        // listens for the host saying it is up.
+        .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
 
     #[cfg(unix)]

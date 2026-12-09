@@ -47,6 +47,13 @@
       }
       :root {
         --ink: currentColor;
+        /* Nothing is shown for the first 300 ms: the window is its colour
+           and nothing else. Most starts are over by then (the host answers
+           and the window leaves), and a drawing that appears only to be cut
+           off is a flicker, not a sign of anything. The shell never waits for
+           the drawing (`go` in `src-tauri/src/lib.rs`); the drawing waits for
+           the wait. Every delay below starts after this one. */
+        --wait: 0.3s;
       }
       html, body {
         height: 100%;
@@ -63,6 +70,8 @@
         color: inherit;
       }
       main {
+        visibility: hidden;
+        animation: appear 0s linear var(--wait) forwards;
         height: 100%;
         display: grid;
         place-content: center;
@@ -106,17 +115,18 @@
       .mark path, .mark line { stroke: currentColor; stroke-width: 1.25; fill: none; stroke-linecap: square; }
 
       .seed, .front, .back, .strut { stroke-dasharray: var(--len); stroke-dashoffset: var(--len); }
-      .seed { --len: 56; animation: draw 0.42s ease-out 0.05s forwards; }
-      .front { --len: 224; animation: draw 0.75s ease-out 0.42s forwards; }
-      .back { --len: 224; animation: draw 0.75s ease-out 0.95s forwards; }
-      .strut { --len: 40; animation: draw 0.4s ease-out var(--at) forwards; }
+      .seed { --len: 56; animation: draw 0.42s ease-out calc(var(--wait) + 0.05s) forwards; }
+      .front { --len: 224; animation: draw 0.75s ease-out calc(var(--wait) + 0.42s) forwards; }
+      .back { --len: 224; animation: draw 0.75s ease-out calc(var(--wait) + 0.95s) forwards; }
+      .strut { --len: 40; animation: draw 0.4s ease-out calc(var(--wait) + var(--at)) forwards; }
       .s1 { --at: 1.5s; } .s2 { --at: 1.6s; } .s3 { --at: 1.7s; } .s4 { --at: 1.8s; }
 
       @keyframes draw { to { stroke-dashoffset: 0; } }
+      @keyframes appear { to { visibility: visible; } }
 
       /* Once it is built, it breathes — slowly, and only while waiting. It is a
          sign that something is still happening, not decoration. */
-      .built { animation: breathe 3.4s ease-in-out 2.3s infinite; transform-origin: 54px 54px; }
+      .built { animation: breathe 3.4s ease-in-out calc(var(--wait) + 2.3s) infinite; transform-origin: 54px 54px; }
       @keyframes breathe {
         0%, 100% { opacity: 1; }
         50% { opacity: 0.55; }
@@ -126,12 +136,15 @@
          mark goes quiet. Saying it twice — in the words and in the mark — is
          the point; somebody glancing at the window should not have to read. */
       body[data-phase='failed'] .built { animation: none; opacity: 0.32; }
+      /* A failure is said at once, however early it comes. */
+      body[data-phase='failed'] main { visibility: visible; animation: none; }
       body[data-phase='failed'] h1 { color: color-mix(in oklab, currentColor 70%, red); }
 
       /* Somebody who asked for less movement gets the finished frame and no
          drawing, rather than a still frame of a half-built one. */
       @media (prefers-reduced-motion: reduce) {
         .seed, .front, .back, .strut { animation: none; stroke-dashoffset: 0; }
+        /* The finished frame, still only after the first 300 ms. */
         .built { animation: none; }
       }
     </style>
