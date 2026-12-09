@@ -1,9 +1,8 @@
 //! The address the window opens the host's page at: with the host's launch code,
 //! so the page is given its session.
 //!
-//! A host from protocol 2.148.0 on mints a launch secret each time it starts and
-//! keeps it, readable only by this account, in `launch/<port>` under the machine
-//! directory (`~/Library/Application Support/Kehikot/launch/<port>`, or
+//! A host from protocol 2.148.0 on keeps a launch secret per port, readable only
+//! by this account, in `launch/<port>` under the machine directory (`~/Library/Application Support/Kehikot/launch/<port>`, or
 //! `$KEHIKOT_LAUNCH_DIR/<port>`). Every request to it must then carry that secret
 //! — a program as its bearer token — or the session cookie the host sets on its
 //! own page once the page was opened at `/?kehikot-launch=<code>`. The code is
@@ -13,8 +12,9 @@
 //!
 //! This is read every time the window is sent to the host (`go` in `lib.rs`): on
 //! the first start, after the supervisor brings a crashed host back, and on an
-//! adopted host. A restarted host has a new secret, so a stale code is never
-//! reused. No file (a host from before 2.148.0, or not written yet) means the
+//! adopted host. The host keeps its secret across restarts and mints a new one
+//! only when the file is gone or not safely its own (deleting it rotates the
+//! secret), so the file is read afresh each time rather than remembered. No file (a host from before 2.148.0, or not written yet) means the
 //! plain page, as before: that host asks nothing.
 
 use base64::Engine as _;
