@@ -46,6 +46,13 @@ base64 = "0.22"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 
+# The system's proxy settings for the host (`src/network.rs`): one
+# `SCDynamicStoreCopyProxies`. Both crates are already in the tree at these
+# versions — the updater's HTTP client reads the system proxy with them — so
+# nothing new is built.
+system-configuration = "0.7"
+core-foundation = "0.9"
+
 # The window capture in `src/capture.rs`: `WKWebView.takeSnapshot(with:)`, a
 # public API with a completion block, which comes out as an `NSImage` to write
 # as PNG. Unlike the one private selector above, these are in the generated
