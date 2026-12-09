@@ -452,12 +452,13 @@ mod tests {
         for s in [
             "http://127.0.0.1:4170/",
             "http://localhost:4170",
-            "http://127.0.0.1:4181/x?y",
-            "http://localhost:4181",
         ] {
             assert!(host_origin(&url(s), None), "{s}");
         }
         assert!(host_origin(&url("http://127.0.0.1:4171/"), Some(4171)));
+        // A checkout's page is the host's only when this window is on it.
+        assert!(host_origin(&url("http://127.0.0.1:4181/x?y"), Some(4181)));
+        assert!(!host_origin(&url("http://localhost:4181"), None));
     }
 
     #[test]
@@ -544,7 +545,7 @@ mod tests {
         // The fixed ports stay the host's alongside it.
         assert!(caller_allowed(
             "main",
-            Some(&url("http://127.0.0.1:4181/")),
+            Some(&url("http://127.0.0.1:4170/")),
             None,
             Some(4171)
         ));
@@ -613,7 +614,9 @@ mod tests {
             .iter()
             .map(|u| url(u.as_str().unwrap()))
             .collect();
-        assert_eq!(urls.len(), 4);
+        // The bundled host's two spellings, and no checkout port in a release.
+        assert_eq!(urls.len(), 2);
+        assert!(urls.iter().all(|u| u.port() == Some(4170)));
         for u in &urls {
             assert!(host_origin(u, None), "{u}");
         }
@@ -653,7 +656,7 @@ mod tests {
         assert!(lib.contains("capture::capture_region"));
         assert!(lib.contains("capture::serve_on(page_port)"));
         assert!(lib.contains(
-            r#"grant_commands_to(app, page_port, "capture-configured-port", "allow-capture")"#
+            r#"grant_commands_to(app, page_port, "capture-configured-port", &["allow-capture"])"#
         ));
     }
 }

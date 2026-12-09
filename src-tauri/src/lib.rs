@@ -41,6 +41,7 @@ mod network;
 mod ready;
 mod relaunch;
 mod rendering;
+mod supervise;
 mod theme;
 mod titlebar;
 mod update;
@@ -86,7 +87,8 @@ pub fn watch_fullscreen(window: &tauri::WebviewWindow) {
     });
 }
 
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
@@ -99,6 +101,16 @@ static GROUP: AtomicI32 = AtomicI32::new(0);
 
 /// Open once the window's first page (the waiting room) has loaded. See `go`.
 static ROOM_LOADED: ready::Latch = ready::Latch::new();
+
+/// Set once the app is quitting or restarting itself: a host that stops now
+/// was stopped by us, and is not started again. See `supervise.rs`.
+static STOPPING: AtomicBool = AtomicBool::new(false);
+
+/// The waiting room's Restart button, pressed.
+static RESTART: supervise::Signal = supervise::Signal::new();
+
+/// What the waiting room was last told, for when it is loaded again.
+static SAID: Mutex<Option<(&'static str, String)>> = Mutex::new(None);
 
 pub fn run() {
     // Before any thread exists, because it edits the environment. A relaunch
@@ -138,19 +150,30 @@ pub fn run() {
             // their own build. See `update.rs`.
             let updates = update::mode(matches!(plan, host::Plan::Bundled { .. }));
             if updates != update::Mode::Off {
-                grant_commands_to(app, page_port, "update-configured-port", "allow-update");
+                grant_commands_to(app, page_port, "update-configured-port", &["allow-update"]);
             }
             update::start(app.handle(), updates);
 
             // "Keep working with the lid closed": first, put back what a crash
             // or a power cut left behind; then keep the machine where the
             // setting says. See `lid.rs`.
-            grant_commands_to(app, page_port, "lid-configured-port", "allow-lid");
+            grant_commands_to(app, page_port, "lid-configured-port", &["allow-lid"]);
             lid::start();
 
             // The feedback screenshot, on a configured port too. See `capture.rs`.
-            grant_commands_to(app, page_port, "capture-configured-port", "allow-capture");
+            grant_commands_to(app, page_port, "capture-configured-port", &["allow-capture"]);
             capture::serve_on(page_port);
+
+            // The theme and the title bar's two window commands, which every
+            // host page needs, on whatever port it is on. A checkout's 4181 is
+            // granted here, at runtime, and is in no shipped capability file.
+            grant_commands_to(app, page_port, "theme-configured-port", &["allow-remember-theme"]);
+            grant_commands_to(
+                app,
+                page_port,
+                "titlebar-configured-port",
+                &["core:window:allow-start-dragging", "core:window:allow-toggle-maximize"],
+            );
 
             // Read before the window is built, because it decides the very
             // first frame. See `theme.rs`: this is an echo of the host's
@@ -207,6 +230,17 @@ pub fn run() {
                 // A link out of a module — `target="_blank"`, `window.open` —
                 // opens in the browser, and never as a window of this app. See
                 // `links.rs`.
+                // The waiting room's Restart button. It has no bridge to this
+                // program, so it navigates to `restart` on the app's own origin;
+                // that navigation is taken here and never happens. See
+                // `supervise::asks_restart`.
+                .on_navigation(|url| {
+                    if supervise::asks_restart(url) {
+                        RESTART.ask();
+                        return false;
+                    }
+                    true
+                })
                 .on_new_window(|url, _features| {
                     links::open_outside(&url);
                     tauri::webview::NewWindowResponse::Deny
@@ -218,6 +252,11 @@ pub fn run() {
                     // just loaded is told where it is.
                     if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
                         ROOM_LOADED.open();
+                        // The waiting room, loaded again after the host gave
+                        // up: told what was last said, which it missed.
+                        if supervise::own_origin(payload.url()) {
+                            say_again(&webview);
+                        }
                         update::replay(&webview);
                     }
                 });
@@ -256,23 +295,28 @@ pub fn run() {
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 let page = format!("http://127.0.0.1:{page_port}/");
-
-                // Somebody is already serving that port. Adopt it: do not start
-                // a second host, and — the half that matters — do not stop it
-                // on quit. We only ever kill what we started, because the
-                // alternative is this window closing and taking down the host
-                // somebody else's terminal is holding.
-                if host::listening(page_port) {
-                    say(&handle, &format!(
-                        "Found a host already answering on {page}. Using it — this window will not stop it when you quit, because it did not start it."
-                    ), Phase::Adopted);
-                    go(&handle, &page);
-                    return;
-                }
-
-                match plan {
-                    host::Plan::Checkout(settings) => run_checkout(&handle, &settings, &page),
-                    host::Plan::Bundled { binary, port } => run_bundled(&handle, &binary, port, &page),
+                // Start, keep it up, and when it cannot be kept up, wait for
+                // the person's Restart and do it all again. One path for the
+                // first start and every later one.
+                loop {
+                    match bring_up(&handle, &plan, &page) {
+                        // Not ours to watch or to stop. See `bring_up`.
+                        Brought::Adopted => return,
+                        Brought::Ours(child) => {
+                            go(&handle, &page);
+                            watch_for_restart(handle.clone());
+                            let mut life = Shell { handle: &handle, plan: &plan, page: &page };
+                            if supervise::run(&mut life, child) == supervise::Outcome::Stopped {
+                                return;
+                            }
+                        }
+                        Brought::Failed => {}
+                    }
+                    if STOPPING.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    RESTART.take();
+                    say(&handle, "Starting the host again…", Phase::Starting);
                 }
             });
 
@@ -289,6 +333,7 @@ pub fn run() {
             // the next launch is the new version — after the reap, because the
             // host being stopped lives inside the bundle being replaced.
             if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+                STOPPING.store(true, Ordering::SeqCst);
                 reap();
                 // The Mac goes back to sleeping with its lid closed. See `lid.rs`.
                 lid::quit();
@@ -303,7 +348,7 @@ pub fn run() {
 
 /// Start a host from a checkout's `run.sh` and wait for its page port. What
 /// this app always did, and what it still does whenever a checkout is named.
-fn run_checkout(handle: &tauri::AppHandle, settings: &host::Settings, page: &str) {
+fn run_checkout(handle: &tauri::AppHandle, settings: &host::Settings, page: &str) -> Option<std::process::Child> {
     let page_port = settings.api_port + 1;
     let script = match host::startable(&settings.dir) {
         Ok(script) => script,
@@ -314,7 +359,7 @@ fn run_checkout(handle: &tauri::AppHandle, settings: &host::Settings, page: &str
                 settings.source,
                 host::config_path().display()
             ), Phase::Failed);
-            return;
+            return None;
         }
     };
 
@@ -330,17 +375,17 @@ fn run_checkout(handle: &tauri::AppHandle, settings: &host::Settings, page: &str
              launch Kehikot from a terminal, where your own path applies.",
             script.display()
         ), Phase::Failed);
-        return;
+        return None;
     }
 
     say(handle, &format!("Starting the host in {}…", settings.dir.display()), Phase::Starting);
     forget_stale_restart();
 
-    let child = match host::start(&settings.dir, &script, settings.api_port) {
+    let mut child = match host::start(&settings.dir, &script, settings.api_port) {
         Ok(child) => child,
         Err(e) => {
             say(handle, &format!("Could not run {}: {e}", script.display()), Phase::Failed);
-            return;
+            return None;
         }
     };
 
@@ -349,11 +394,9 @@ fn run_checkout(handle: &tauri::AppHandle, settings: &host::Settings, page: &str
     // report a broken host to everybody who had just cloned one.
     // A checkout's stdout stays the terminal (Vite's own colours and prompts),
     // so its page is asked for, not told about.
-    match wait_until_up(child, ready::silent(), Duration::from_secs(120), || host::listening(page_port)) {
-        ready::Up::Yes => {
-            go(handle, page);
-            watch_for_restart(handle.clone());
-        }
+    let up = wait_until_up(&mut child, ready::silent(), Duration::from_secs(120), || host::listening(page_port));
+    match up {
+        ready::Up::Yes => return Some(child),
         ready::Up::Exited(status) => say(handle, &format!(
             "{} stopped on its own ({status}) without anything answering on {page}. \
              Run it in a terminal from {} to see what it printed — the reason is there and it is \
@@ -366,6 +409,10 @@ fn run_checkout(handle: &tauri::AppHandle, settings: &host::Settings, page: &str
             settings.dir.display()
         ), Phase::Failed),
     }
+    // What is left of a start that did not come up — a host still trying, or
+    // modules it had started — goes, so the next start begins clean.
+    reap();
+    None
 }
 
 /// Start the host this app carries and wait for `/host/health`.
@@ -374,7 +421,7 @@ fn run_checkout(handle: &tauri::AppHandle, settings: &host::Settings, page: &str
 /// (the modules it starts still need bun and git — `PATH` is augmented for them
 /// in `host::start_sidecar`), and nothing to install first, so a minute is a
 /// generous budget rather than a tight one.
-fn run_bundled(handle: &tauri::AppHandle, binary: &std::path::Path, port: u16, page: &str) {
+fn run_bundled(handle: &tauri::AppHandle, binary: &std::path::Path, port: u16, page: &str) -> Option<std::process::Child> {
     say(handle, "Starting the host…", Phase::Starting);
     forget_stale_restart();
 
@@ -382,7 +429,7 @@ fn run_bundled(handle: &tauri::AppHandle, binary: &std::path::Path, port: u16, p
         Ok(child) => child,
         Err(e) => {
             say(handle, &format!("Could not run the bundled host at {}: {e}", binary.display()), Phase::Failed);
-            return;
+            return None;
         }
     };
 
@@ -391,11 +438,9 @@ fn run_bundled(handle: &tauri::AppHandle, binary: &std::path::Path, port: u16, p
         Some(stdout) => ready::watch(stdout, port),
         None => ready::silent(),
     };
-    match wait_until_up(child, said, Duration::from_secs(60), || host::healthy(port)) {
-        ready::Up::Yes => {
-            go(handle, page);
-            watch_for_restart(handle.clone());
-        }
+    let up = wait_until_up(&mut child, said, Duration::from_secs(60), || host::healthy(port));
+    match up {
+        ready::Up::Yes => return Some(child),
         ready::Up::Exited(status) => say(handle, &format!(
             "The bundled host stopped on its own ({status}) before answering on {page}. \
              The usual reason is port {port} already held by something that is not a Kehikot host — \
@@ -408,6 +453,10 @@ fn run_bundled(handle: &tauri::AppHandle, binary: &std::path::Path, port: u16, p
             binary.display()
         ), Phase::Failed),
     }
+    // What is left of a start that did not come up — a host still trying, or
+    // modules it had started — goes, so the next start begins clean.
+    reap();
+    None
 }
 
 /// A request left over from a restart that never happened (the app was killed
@@ -426,7 +475,7 @@ fn forget_stale_restart() {
 /// anything. A budget is for a host that is slow. A child that has exited is not
 /// slow, and no longer waits one out.
 fn wait_until_up(
-    mut child: std::process::Child,
+    child: &mut std::process::Child,
     said: std::sync::mpsc::Receiver<()>,
     budget: Duration,
     answers: impl Fn() -> bool,
@@ -435,6 +484,12 @@ fn wait_until_up(
     // `host::start` for why the group and not the pid.
     GROUP.store(child.id() as i32, Ordering::SeqCst);
     arm_terminal_signals();
+    // Started while the app was quitting (a restart racing a quit): the quit's
+    // `reap` may have run before the group was recorded, so stop it here.
+    // `STOPPING` is set before that `reap`, so one of the two always sees it.
+    if STOPPING.load(Ordering::SeqCst) {
+        reap();
+    }
 
     // A `try_wait` that errs says nothing about the child; the budget still
     // bounds the wait.
@@ -519,9 +574,140 @@ fn say(handle: &tauri::AppHandle, message: &str, phase: Phase) {
         Phase::Adopted => "adopted",
         Phase::Failed => "failed",
     };
+    *SAID.lock().unwrap_or_else(|e| e.into_inner()) = Some((name, message.to_string()));
     if let Some(window) = handle.get_webview_window("main") {
-        let js = format!("window.kehikkoStatus && window.kehikkoStatus({}, {})", quote(name), quote(message));
-        let _ = window.eval(&js);
+        let _ = window.eval(status_script(name, message));
+    }
+}
+
+fn status_script(phase: &str, message: &str) -> String {
+    format!("window.kehikkoStatus && window.kehikkoStatus({}, {})", quote(phase), quote(message))
+}
+
+/// Tell a waiting room that has just loaded what was last said: it was loaded
+/// again after the host's page (`back_to_the_waiting_room`), and missed it.
+fn say_again(webview: &tauri::WebviewWindow) {
+    let said = SAID.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some((phase, message)) = said {
+        let _ = webview.eval(status_script(phase, &message));
+    }
+}
+
+/// Leave the host's page for the waiting room, to say something there: the
+/// host keeps stopping. `say` first, so the room has it when it loads.
+fn back_to_the_waiting_room(handle: &tauri::AppHandle) {
+    if let Some(window) = handle.get_webview_window("main") {
+        if let Ok(url) = WAITING_ROOM.parse::<tauri::Url>() {
+            let _ = window.navigate(url);
+        }
+    }
+}
+
+/// The waiting room's address on the app's own origin, as on macOS.
+const WAITING_ROOM: &str = "tauri://localhost/index.html";
+
+/// How bringing the host up went.
+enum Brought {
+    /// We started it and it is up: ours to watch, and to stop.
+    Ours(std::process::Child),
+    /// Somebody else's host, run as this user, was already up: shown, never
+    /// watched or stopped.
+    Adopted,
+    /// It did not come up; the waiting room says why.
+    Failed,
+}
+
+/// Adopt the host already on the page's port, or start ours and wait for it.
+///
+/// Adopt only what runs as this user (`host::owned_by_me`): a listener of
+/// anyone else is never shown as the workbench, and the window says what holds
+/// the port instead. We only ever kill what we started, because the
+/// alternative is this window closing and taking down the host somebody
+/// else's terminal is holding.
+fn bring_up(handle: &tauri::AppHandle, plan: &host::Plan, page: &str) -> Brought {
+    let port = plan.page_port();
+    if host::listening(port) {
+        if !host::owned_by_me(port) {
+            say(handle, &format!(
+                "Something that is not yours is answering on {page}, so this window will not show it. \
+                 It may be another person's Kehikot on this Mac. Set another port as {{\"port\": 4171}} in {}, \
+                 or with KEHIKKO_PORT, and press Restart.",
+                host::config_path().display()
+            ), Phase::Failed);
+            return Brought::Failed;
+        }
+        say(handle, &format!(
+            "Found a host already answering on {page}. Using it — this window will not stop it when you quit, because it did not start it."
+        ), Phase::Adopted);
+        go(handle, page);
+        return Brought::Adopted;
+    }
+    let started = match plan {
+        host::Plan::Checkout(settings) => run_checkout(handle, settings, page),
+        host::Plan::Bundled { binary, port } => run_bundled(handle, binary, *port, page),
+    };
+    started.map_or(Brought::Failed, Brought::Ours)
+}
+
+/// The supervisor's hands: `supervise::Lifecycle` for the host this app runs.
+struct Shell<'a> {
+    handle: &'a tauri::AppHandle,
+    plan: &'a host::Plan,
+    page: &'a str,
+}
+
+impl supervise::Lifecycle for Shell<'_> {
+    type Child = std::process::Child;
+
+    /// A blocking wait: nothing runs while the host is fine. `reap` (quit,
+    /// restart) clears `GROUP` before it signals, so a wait that returns with
+    /// `GROUP` no longer this child's group is one we caused.
+    fn wait(&mut self, child: &mut Self::Child) -> supervise::Ended {
+        let group = child.id() as i32;
+        let _ = child.wait();
+        if GROUP.load(Ordering::SeqCst) == group {
+            supervise::Ended::Crashed
+        } else {
+            supervise::Ended::Stopped
+        }
+    }
+
+    fn clean_up(&mut self, child: Self::Child) {
+        eprintln!("kehikko-desktop: the host (pid {}) stopped on its own; its process group is stopped too", child.id());
+        reap();
+    }
+
+    fn start(&mut self) -> supervise::Started<Self::Child> {
+        match bring_up(self.handle, self.plan, self.page) {
+            Brought::Ours(child) => supervise::Started::Up(child),
+            Brought::Adopted => supervise::Started::Elsewhere,
+            Brought::Failed => supervise::Started::Down,
+        }
+    }
+
+    fn up_again(&mut self) {
+        go(self.handle, self.page);
+    }
+
+    fn give_up(&mut self) {
+        say(self.handle, &format!(
+            "The host stopped on its own {} times in a row, so it is not being started again by itself. \
+             Press Restart to try once more. If it keeps stopping, run Kehikot from a terminal to see why.",
+            supervise::MAX_FAILURES
+        ), Phase::Failed);
+        back_to_the_waiting_room(self.handle);
+    }
+
+    fn stopping(&self) -> bool {
+        STOPPING.load(Ordering::SeqCst)
+    }
+
+    fn sleep(&mut self, d: Duration) {
+        std::thread::sleep(d);
+    }
+
+    fn now(&self) -> std::time::Instant {
+        std::time::Instant::now()
     }
 }
 
@@ -561,11 +747,17 @@ fn quote(s: &str) -> String {
 /// still on its port would adopt it — the exact stale server the restart was
 /// for.
 fn watch_for_restart(handle: tauri::AppHandle) {
+    // Once for the life of the app, however many times the host is started.
+    static WATCHING: AtomicBool = AtomicBool::new(false);
+    if WATCHING.swap(true, Ordering::SeqCst) {
+        return;
+    }
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(500));
         let file = host::restart_file();
         if file.exists() {
             let _ = std::fs::remove_file(&file);
+            STOPPING.store(true, Ordering::SeqCst);
             reap();
             lid::quit();
             // A downloaded app update rides along, so the copy that comes back
@@ -682,32 +874,61 @@ fn remember_theme(app: tauri::AppHandle, theme: String) {
     }
 }
 
-/// The ports the host's page is served on that the static capabilities name:
-/// 4170 for the host this app carries, 4181 for a checkout's page. Not
-/// `host::HOST_PORTS`, the range the bundled host may take.
-pub(crate) const GRANTED_PORTS: [u16; 2] = [host::BUNDLED_PORT, host::DEFAULT_API_PORT + 1];
+/// The port the host's page is served on that the static capabilities name:
+/// 4170, for the host this app carries. Not `host::HOST_PORTS`, the range the
+/// bundled host may take.
+///
+/// A checkout's 4181 is a developer's port: a release names it in no
+/// capability file, and a window on a checkout grants it at runtime like any
+/// other configured port.
+pub(crate) const GRANTED_PORTS: [u16; 1] = [host::BUNDLED_PORT];
 
 /// Grant a permission's commands to the port the host is actually on, when
 /// that is not one the static capabilities already name.
 ///
-/// The static capabilities (`update.json`, `lid.json`, `capture.json`) name
-/// `GRANTED_PORTS`: 4170 (the bundled host) and 4181 (a checkout), as
-/// `theme.json` does. But the bundled host's port is configurable
+/// The static capabilities (`update.json`, `lid.json`, `capture.json`,
+/// `theme.json`, `titlebar.json`) name `GRANTED_PORTS`: 4170, the bundled
+/// host. A checkout's page (4181) is granted here. And the bundled host's port is configurable
 /// (`$KEHIKKO_PORT`, `{"port": …}`), and an Updates menu on 4171 whose
 /// "restart" is refused is worse than none. So the one origin
 /// this window will show the host on is added at runtime — the same commands,
 /// the same window, one more loopback origin, decided by this program and not
 /// by the page.
-fn grant_commands_to(app: &tauri::App, port: u16, identifier: &str, permission: &str) {
+fn grant_commands_to(app: &tauri::App, port: u16, identifier: &str, permissions: &[&str]) {
     if GRANTED_PORTS.contains(&port) {
         return;
     }
-    let capability = tauri::ipc::CapabilityBuilder::new(identifier)
+    let mut capability = tauri::ipc::CapabilityBuilder::new(identifier)
         .window("main")
         .remote(format!("http://127.0.0.1:{port}"))
-        .remote(format!("http://localhost:{port}"))
-        .permission(permission);
+        .remote(format!("http://localhost:{port}"));
+    for permission in permissions {
+        capability = capability.permission(*permission);
+    }
     if let Err(e) = app.add_capability(capability) {
-        eprintln!("kehikko-desktop: could not grant {permission} to port {port}: {e}");
+        eprintln!("kehikko-desktop: could not grant {permissions:?} to port {port}: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A release grants the host's page's commands to the bundled host's port
+    /// alone; a checkout's dev port is granted at runtime, only to a window on
+    /// a checkout (`grant_commands_to`).
+    #[test]
+    fn no_shipped_capability_names_a_dev_port() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let cap: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            for url in cap["remote"]["urls"].as_array().into_iter().flatten() {
+                let url: tauri::Url = url.as_str().unwrap().parse().unwrap();
+                assert_eq!(url.port(), Some(super::host::BUNDLED_PORT), "{} names {url}", path.display());
+            }
+            seen += 1;
+        }
+        assert!(seen >= 5);
+        assert_eq!(super::GRANTED_PORTS, [super::host::BUNDLED_PORT]);
     }
 }

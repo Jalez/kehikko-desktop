@@ -81,6 +81,18 @@
         text-align: center;
       }
       .words { max-width: 34rem; }
+      button {
+        font: inherit;
+        font-size: 0.85rem;
+        color: inherit;
+        background: transparent;
+        border: 1px solid currentColor;
+        border-radius: 6px;
+        padding: 0.4rem 1rem;
+        cursor: pointer;
+      }
+      button:hover { background: color-mix(in oklab, currentColor 12%, transparent); }
+      button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
       h1 {
         font-size: 0.95rem;
         font-weight: 600;
@@ -207,10 +219,20 @@
         </g>
       </svg>
 
-      <div class="words">
+      <!-- Said to a screen reader as it changes: the status is the whole page. -->
+      <div class="words" role="status" aria-live="polite">
         <h1 id="headline">Starting the host…</h1>
         <p id="detail">Looking for the workbench on 127.0.0.1:4181.</p>
       </div>
+
+      <!--
+        Restart, when the host did not start or keeps stopping. This page has no
+        bridge to the app on purpose, so the button goes to `restart` on the
+        app's own origin; the shell takes that navigation and cancels it
+        (`supervise::asks_restart`), and starts the host again. A link styled as
+        a button would be the same request; a button is what it is.
+      -->
+      <button id="restart" type="button" hidden>Restart the host</button>
     </main>
 
     <script>
@@ -225,7 +247,11 @@
           failed: 'The workbench did not start',
         }[phase] || 'Kehikot';
         document.getElementById('detail').textContent = message;
+        document.getElementById('restart').hidden = phase !== 'failed';
       };
+      document.getElementById('restart').addEventListener('click', function () {
+        location.assign('/restart');
+      });
     </script>
   </body>
 </html>

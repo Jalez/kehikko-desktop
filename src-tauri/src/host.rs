@@ -194,7 +194,10 @@ pub fn choose_port(avoid: &[u16], seat: impl Fn(u16) -> Seat, os: impl FnOnce() 
     os().filter(|p| !avoid.contains(p)).unwrap_or(BUNDLED_PORT)
 }
 
-/// What is on `port` right now. On 4170, a listener that does not answer
+/// What is on `port` right now. A listener is a host to adopt only when it
+/// answers `/host/health` AND runs as this user (`owned_by_me`): anything that
+/// answers 200 there would otherwise get the window, and with it the commands
+/// the host's page is granted. On 4170, a listener that does not answer
 /// `/host/health` is asked for two seconds before it is called something else:
 /// a host that is still starting opens its port before it is healthy, and a
 /// second host beside it would be the very thing this avoids. The rest of the
@@ -207,7 +210,7 @@ fn seat(port: u16) -> Seat {
     let until = std::time::Instant::now() + Duration::from_secs(grace);
     loop {
         if healthy(port) {
-            return Seat::Host;
+            return if owned_by_me(port) { Seat::Host } else { Seat::Taken };
         }
         if std::time::Instant::now() >= until {
             return Seat::Taken;
@@ -390,6 +393,88 @@ pub fn listening(port: u16) -> bool {
         Ok(_) => true,
         Err(e) => !matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::TimedOut),
     }
+}
+
+/// Whether whatever listens on `port` runs as this user.
+///
+/// ## Why
+///
+/// The window adopts a host it finds on its port, and shows its page with the
+/// shell's commands granted to that origin. On a Mac shared by several people,
+/// another person's Kehikot — or any program that learned to answer
+/// `/host/health` — on 4170 would otherwise become this person's workbench.
+/// A loopback port says nothing about who is behind it; the owner of the
+/// listening process does.
+///
+/// ## How
+///
+/// `lsof -nP -iTCP:<port> -sTCP:LISTEN -Fu` lists the listeners' user ids. A
+/// user who is not root cannot see another user's sockets on macOS, so a
+/// port held by someone else lists nobody — and nobody is not this user. It
+/// fails closed: no `lsof`, an error, or a timeout is "not mine". Bounded to
+/// two seconds; asked only when something already answered on the port, from
+/// the thread that starts the host, never the main thread.
+///
+/// A proof from the host itself (an HMAC of a launch secret this app hands it)
+/// would be stronger and needs a host that holds one; until then, the owner.
+pub fn owned_by_me(port: u16) -> bool {
+    #[cfg(unix)]
+    {
+        let me = unsafe { libc::getuid() };
+        match listener_uids(port) {
+            Some(uids) => all_mine(&uids, me),
+            None => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = port;
+        false
+    }
+}
+
+/// True when there is at least one listener and every one is `me`. Pure.
+pub fn all_mine(uids: &[u32], me: u32) -> bool {
+    !uids.is_empty() && uids.iter().all(|u| *u == me)
+}
+
+/// The user ids in `lsof -F u` output: the lines that are `u<digits>`. Pure.
+pub fn lsof_uids(text: &str) -> Vec<u32> {
+    let mut out: Vec<u32> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix('u'))
+        .filter_map(|n| n.trim().parse().ok())
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+#[cfg(unix)]
+fn listener_uids(port: u16) -> Option<Vec<u32>> {
+    let mut child = Command::new("/usr/sbin/lsof")
+        .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fu"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut text = String::new();
+    use std::io::Read;
+    child.stdout.take()?.read_to_string(&mut text).ok()?;
+    Some(lsof_uids(&text))
 }
 
 /// What we put in `KEHIKOT_ORIGIN`, and why it is four values rather than one.
@@ -639,6 +724,34 @@ mod port_tests {
 
     fn choose_port_candidates() -> Vec<u16> {
         HOST_PORTS.collect()
+    }
+
+    #[test]
+    fn a_listener_is_mine_only_when_every_one_is() {
+        assert!(all_mine(&[501], 501));
+        assert!(!all_mine(&[502], 501));
+        assert!(!all_mine(&[501, 502], 501));
+        // Nobody visible: another user's socket, or no lsof. Never mine.
+        assert!(!all_mine(&[], 501));
+    }
+
+    #[test]
+    fn reads_user_ids_from_lsof() {
+        assert_eq!(lsof_uids("p812\nu501\nf23\np900\nu501\nf7\n"), vec![501]);
+        assert_eq!(lsof_uids("p1\nu0\nf3\np2\nu502\n"), vec![0, 502]);
+        assert!(lsof_uids("").is_empty());
+        assert!(lsof_uids("p12\nf3\nuser\n").is_empty());
+    }
+
+    /// Our own listener is ours. Binds an OS-assigned port, never a fixed one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn our_own_listener_is_ours() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(owned_by_me(port));
+        drop(listener);
+        assert!(!owned_by_me(port), "nobody listening is not mine");
     }
 
     #[test]
