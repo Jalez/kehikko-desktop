@@ -32,6 +32,7 @@
 //! the next one before you add it.
 
 mod capture;
+mod filewatch;
 mod host;
 mod lid;
 mod links;
@@ -752,19 +753,19 @@ fn watch_for_restart(handle: tauri::AppHandle) {
     if WATCHING.swap(true, Ordering::SeqCst) {
         return;
     }
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_millis(500));
+    // Woken by the kernel when the file appears, never on a timer: see
+    // `filewatch.rs`.
+    std::thread::spawn(move || {
         let file = host::restart_file();
-        if file.exists() {
-            let _ = std::fs::remove_file(&file);
-            STOPPING.store(true, Ordering::SeqCst);
-            reap();
-            lid::quit();
-            // A downloaded app update rides along, so the copy that comes back
-            // is the new version.
-            update::install_pending(&handle);
-            relaunch::relaunch(&handle);
-        }
+        filewatch::until_exists(&file);
+        let _ = std::fs::remove_file(&file);
+        STOPPING.store(true, Ordering::SeqCst);
+        reap();
+        lid::quit();
+        // A downloaded app update rides along, so the copy that comes back
+        // is the new version.
+        update::install_pending(&handle);
+        relaunch::relaunch(&handle);
     });
 }
 
