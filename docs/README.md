@@ -299,7 +299,7 @@ host's Updates menu can show the app as one more row beside its modules and
 restart into a downloaded release. Same pattern: `permissions/update.toml`,
 `capabilities/update.json`, window `main`, 4170 and 4181. Unlike the theme, a
 host on a **configured** port is granted them too, at runtime, for exactly that
-port (`grant_update_commands_to` in `lib.rs`) — an Updates menu whose "restart"
+port (`grant_commands_to` in `lib.rs`) — an Updates menu whose "restart"
 is refused would be worse than none. The contract is in
 [How updates work](#how-updates-work).
 
@@ -689,6 +689,7 @@ src-tauri/src/titlebar.rs   the injection, and the argument against it
 src-tauri/src/rendering.rs  one private WebKit call, so the page keeps painting
 src-tauri/src/theme.rs      the remembered theme, and why the copy is not the truth
 src-tauri/src/update.rs     the updater engine: check, download, install; the host draws the UI
+src-tauri/src/lid.rs        keep working with the lid closed: pmset disablesleep, and undoing it on quit, crash or battery
 src-tauri/tauri.bundled.conf.json  the bundled host (externalBin), merged at build
 src-tauri/Entitlements.plist       JIT entitlements for the bundled host
 src-tauri/binaries/         the host binary, built per target (gitignored)
