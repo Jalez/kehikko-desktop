@@ -37,6 +37,8 @@ mod lid;
 mod links;
 #[cfg(target_os = "macos")]
 mod menu;
+mod network;
+mod ready;
 mod relaunch;
 mod rendering;
 mod theme;
@@ -94,6 +96,9 @@ use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 /// it, and taking a lock in a signal handler is how a program deadlocks on the
 /// way out — the one moment when hanging is least forgivable.
 static GROUP: AtomicI32 = AtomicI32::new(0);
+
+/// Open once the window's first page (the waiting room) has loaded. See `go`.
+static ROOM_LOADED: ready::Latch = ready::Latch::new();
 
 pub fn run() {
     // Before any thread exists, because it edits the environment. A relaunch
@@ -212,6 +217,7 @@ pub fn run() {
                     // The update's state lives on this side; a page that has
                     // just loaded is told where it is.
                     if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                        ROOM_LOADED.open();
                         update::replay(&webview);
                     }
                 });
@@ -248,9 +254,6 @@ pub fn run() {
             }
 
             let handle = app.handle().clone();
-            /* When the waiting room went up, so leaving it can wait for the
-               mark to finish drawing — see `go`. */
-            let shown = std::time::Instant::now();
             std::thread::spawn(move || {
                 let page = format!("http://127.0.0.1:{page_port}/");
 
@@ -263,13 +266,13 @@ pub fn run() {
                     say(&handle, &format!(
                         "Found a host already answering on {page}. Using it — this window will not stop it when you quit, because it did not start it."
                     ), Phase::Adopted);
-                    go(&handle, &page, shown);
+                    go(&handle, &page);
                     return;
                 }
 
                 match plan {
-                    host::Plan::Checkout(settings) => run_checkout(&handle, &settings, &page, shown),
-                    host::Plan::Bundled { binary, port } => run_bundled(&handle, &binary, port, &page, shown),
+                    host::Plan::Checkout(settings) => run_checkout(&handle, &settings, &page),
+                    host::Plan::Bundled { binary, port } => run_bundled(&handle, &binary, port, &page),
                 }
             });
 
@@ -300,7 +303,7 @@ pub fn run() {
 
 /// Start a host from a checkout's `run.sh` and wait for its page port. What
 /// this app always did, and what it still does whenever a checkout is named.
-fn run_checkout(handle: &tauri::AppHandle, settings: &host::Settings, page: &str, shown: std::time::Instant) {
+fn run_checkout(handle: &tauri::AppHandle, settings: &host::Settings, page: &str) {
     let page_port = settings.api_port + 1;
     let script = match host::startable(&settings.dir) {
         Ok(script) => script,
@@ -344,19 +347,21 @@ fn run_checkout(handle: &tauri::AppHandle, settings: &host::Settings, page: &str
     // The two minutes are for the case they were chosen for: a first run
     // installs dependencies, and a budget that gave up at five seconds would
     // report a broken host to everybody who had just cloned one.
-    match wait_until_up(child, Duration::from_secs(120), || host::listening(page_port)) {
-        Up::Yes => {
-            go(handle, page, shown);
+    // A checkout's stdout stays the terminal (Vite's own colours and prompts),
+    // so its page is asked for, not told about.
+    match wait_until_up(child, ready::silent(), Duration::from_secs(120), || host::listening(page_port)) {
+        ready::Up::Yes => {
+            go(handle, page);
             watch_for_restart(handle.clone());
         }
-        Up::Exited(status) => say(handle, &format!(
+        ready::Up::Exited(status) => say(handle, &format!(
             "{} stopped on its own ({status}) without anything answering on {page}. \
              Run it in a terminal from {} to see what it printed — the reason is there and it is \
              usually a missing tool, a port already held, or a failed `bun install`.",
             script.display(),
             settings.dir.display()
         ), Phase::Failed),
-        Up::TimedOut => say(handle, &format!(
+        ready::Up::TimedOut => say(handle, &format!(
             "The host was started in {} but nothing answered on {page} within two minutes. Look at the terminal this was launched from: run.sh prints why it failed there, and it is usually a port already held or a failed `bun install`.",
             settings.dir.display()
         ), Phase::Failed),
@@ -369,11 +374,11 @@ fn run_checkout(handle: &tauri::AppHandle, settings: &host::Settings, page: &str
 /// (the modules it starts still need bun and git — `PATH` is augmented for them
 /// in `host::start_sidecar`), and nothing to install first, so a minute is a
 /// generous budget rather than a tight one.
-fn run_bundled(handle: &tauri::AppHandle, binary: &std::path::Path, port: u16, page: &str, shown: std::time::Instant) {
+fn run_bundled(handle: &tauri::AppHandle, binary: &std::path::Path, port: u16, page: &str) {
     say(handle, "Starting the host…", Phase::Starting);
     forget_stale_restart();
 
-    let child = match host::start_sidecar(binary, port) {
+    let mut child = match host::start_sidecar(binary, port) {
         Ok(child) => child,
         Err(e) => {
             say(handle, &format!("Could not run the bundled host at {}: {e}", binary.display()), Phase::Failed);
@@ -381,18 +386,23 @@ fn run_bundled(handle: &tauri::AppHandle, binary: &std::path::Path, port: u16, p
         }
     };
 
-    match wait_until_up(child, Duration::from_secs(60), || host::healthy(port)) {
-        Up::Yes => {
-            go(handle, page, shown);
+    // The host says when it listens; see `ready.rs`.
+    let said = match child.stdout.take() {
+        Some(stdout) => ready::watch(stdout, port),
+        None => ready::silent(),
+    };
+    match wait_until_up(child, said, Duration::from_secs(60), || host::healthy(port)) {
+        ready::Up::Yes => {
+            go(handle, page);
             watch_for_restart(handle.clone());
         }
-        Up::Exited(status) => say(handle, &format!(
+        ready::Up::Exited(status) => say(handle, &format!(
             "The bundled host stopped on its own ({status}) before answering on {page}. \
              The usual reason is port {port} already held by something that is not a Kehikot host — \
              set another one as {{\"port\": 4171}} in {}, or with KEHIKKO_PORT, and reopen the window.",
             host::config_path().display()
         ), Phase::Failed),
-        Up::TimedOut => say(handle, &format!(
+        ready::Up::TimedOut => say(handle, &format!(
             "The bundled host was started but {page}host/health did not answer within a minute. \
              Quit and reopen the window; if it happens again, run {} from a terminal to see what it prints.",
             binary.display()
@@ -407,45 +417,29 @@ fn forget_stale_restart() {
     let _ = std::fs::remove_file(host::restart_file());
 }
 
-enum Up {
-    Yes,
-    Exited(std::process::ExitStatus),
-    TimedOut,
-}
-
-/// Record the child as ours, then wait for `ready` — or for the child to exit,
-/// whichever comes first.
+/// Record the child as ours, then wait for `answers` — or for the child to exit,
+/// whichever comes first. The waiting itself is `ready::wait_for`.
 ///
 /// Waiting on readiness alone is waiting for something that may already have
 /// given up: a host can exit in under a second (a missing binary, a held port)
 /// and waiting only on the port then sat for the whole budget before saying
 /// anything. A budget is for a host that is slow. A child that has exited is not
 /// slow, and no longer waits one out.
-fn wait_until_up(mut child: std::process::Child, budget: Duration, ready: impl Fn() -> bool) -> Up {
+fn wait_until_up(
+    mut child: std::process::Child,
+    said: std::sync::mpsc::Receiver<()>,
+    budget: Duration,
+    answers: impl Fn() -> bool,
+) -> ready::Up<std::process::ExitStatus> {
     // The child led its own process group, so its pid IS the group id. See
     // `host::start` for why the group and not the pid.
     GROUP.store(child.id() as i32, Ordering::SeqCst);
     arm_terminal_signals();
 
-    let deadline = std::time::Instant::now() + budget;
-    while std::time::Instant::now() < deadline {
-        if ready() {
-            return Up::Yes;
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => return Up::Exited(status),
-            Ok(None) => {}
-            Err(_) => break,
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    Up::TimedOut
+    // A `try_wait` that errs says nothing about the child; the budget still
+    // bounds the wait.
+    ready::wait_for(&said, budget, ready::POLL, answers, || child.try_wait().ok().flatten())
 }
-
-/// How long the waiting room's mark takes to draw itself once: the last strut
-/// starts at 1.8s and draws for 0.4s (`.strut` in `dist/index.html`), plus a
-/// beat to see it whole. Failures do not wait for it; only leaving does.
-const MARK_DRAWN: Duration = Duration::from_millis(2400);
 
 /// Send the host's page to the window.
 ///
@@ -461,13 +455,15 @@ const MARK_DRAWN: Duration = Duration::from_millis(2400);
 /// nothing in the host uses browser history, so back doing nothing loses
 /// nothing. A cross-origin `replace` from `tauri://localhost` is a top-level
 /// navigation, which the CSP does not restrict.
-fn go(handle: &tauri::AppHandle, page: &str, shown: std::time::Instant) {
-    /* Not before the mark has drawn itself once. A host that is already
-       running answers at once, and leaving at once cut the cube off mid-line
-       — a flicker of half a drawing rather than a sign of anything. */
-    if let Some(left) = MARK_DRAWN.checked_sub(shown.elapsed()) {
-        std::thread::sleep(left);
-    }
+///
+/// At once: a ready page is never held back for the waiting room's drawing.
+/// The drawing waits instead — it only appears once the wait has passed 300 ms
+/// (`--wait` in `dist/index.html`), so a fast start shows no half-drawn cube
+/// to cut off.
+fn go(handle: &tauri::AppHandle, page: &str) {
+    // Only for the waiting room's own document to have committed (see
+    // `ready::Latch`), which is milliseconds after the window is built.
+    ROOM_LOADED.wait(Duration::from_secs(3));
     if let Some(window) = handle.get_webview_window("main") {
         /* Parsed only to refuse what is not a URL before it reaches a script;
            the string itself goes in as a JSON literal. */
