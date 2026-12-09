@@ -8,9 +8,7 @@
   "remote": {
     "urls": [
       "http://127.0.0.1:4170",
-      "http://localhost:4170",
-      "http://127.0.0.1:4181",
-      "http://localhost:4181"
+      "http://localhost:4170"
     ]
   },
   "permissions": [
