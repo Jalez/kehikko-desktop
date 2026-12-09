@@ -28,6 +28,12 @@
 #   jobs:
 #     release:
 #       uses: Jalez/kehikko-desktop/.github/workflows/module-release.yml@main
+#       secrets:
+#         FEED_APP_CLIENT_ID: ${{ secrets.FEED_APP_CLIENT_ID }}
+#         FEED_APP_PRIVATE_KEY: ${{ secrets.FEED_APP_PRIVATE_KEY }}
+#
+# The two secrets are optional (the `feed` job at the end): they let the release
+# tell Kehikot's update feed at once instead of at its next scheduled run.
 #
 # Before anything is published the release installs, typechecks, tests and
 # builds (the build is skipped when the module has no build script).
@@ -75,6 +81,13 @@ on:
       bun-version:
         type: string
         default: latest
+    # The update feed's GitHub App (see the `feed` job). Optional: without them
+    # the release is the same and the feed picks it up on its schedule.
+    secrets:
+      FEED_APP_CLIENT_ID:
+        required: false
+      FEED_APP_PRIVATE_KEY:
+        required: false
 
 permissions:
   contents: write
@@ -124,6 +137,9 @@ jobs:
     concurrency:
       group: module-release-${{ github.repository }}-${{ needs.tag.outputs.tag || github.ref_name }}
       cancel-in-progress: false
+    outputs:
+      id: ${{ steps.manifest.outputs.id }}
+      version: ${{ steps.version.outputs.version }}
     env:
       TAG: ${{ needs.tag.outputs.tag || github.ref_name }}
     steps:
@@ -283,7 +299,7 @@ jobs:
           read_manifest='const m = await import(`${process.cwd()}/${process.env.MANIFEST}`)
           const found = Object.values(m).find((v) => v && typeof v === "object" && typeof v.kind === "string" && typeof v.id === "string" && typeof v.name === "string" && typeof v.version === "string")
           if (!found) { console.error(`no manifest exported from ${process.env.MANIFEST}`); process.exit(1) }
-          console.log(JSON.stringify({ name: found.name, version: found.version }))'
+          console.log(JSON.stringify({ id: found.id, name: found.name, version: found.version }))'
           said="$(bun -e "$read_manifest")"
           manifest_version="$(printf '%s' "$said" | jq -r .version)"
           if [ "$manifest_version" != "$VERSION" ]; then
@@ -291,7 +307,10 @@ jobs:
             exit 1
           fi
           name="${NAME:-$(printf '%s' "$said" | jq -r .name)}"
-          echo "name=$name" >> "$GITHUB_OUTPUT"
+          {
+            echo "name=$name"
+            echo "id=$(printf '%s' "$said" | jq -r .id)"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Typecheck
         run: bun run typecheck
@@ -368,3 +387,53 @@ jobs:
               --notes-file "$body" --latest
           fi
           echo "Released $title: $(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url)"
+
+  # Tell Kehikot's update feed (Jalez/kehikko, .github/workflows/update-feed.yml)
+  # that a release is out, so it is rebuilt now rather than at its next
+  # 15-minute run. A token from the feed's GitHub App, minted for this run,
+  # scoped to Jalez/kehikko alone and to Actions: write (it can start that
+  # repository's workflows and nothing else); it expires within the hour. With
+  # the App's secrets absent this says so in one line and does nothing, and a
+  # failure here never fails the release: the schedule picks it up anyway.
+  feed:
+    needs: release
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Is the feed's App set up here?
+        id: app
+        env:
+          CLIENT_ID: ${{ secrets.FEED_APP_CLIENT_ID }}
+          PRIVATE_KEY: ${{ secrets.FEED_APP_PRIVATE_KEY }}
+        run: |
+          if [ -n "$CLIENT_ID" ] && [ -n "$PRIVATE_KEY" ]; then
+            echo "set=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The update feed's App secrets are not passed to this workflow; the feed picks this release up on its schedule."
+            echo "set=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: A token for Jalez/kehikko's workflows
+        if: steps.app.outputs.set == 'true'
+        id: token
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.FEED_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FEED_APP_PRIVATE_KEY }}
+          owner: Jalez
+          repositories: kehikko
+          permission-actions: write
+
+      - name: Ask the update feed to rebuild
+        if: steps.token.outputs.token != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          MODULE: ${{ needs.release.outputs.id }}
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          gh workflow run update-feed.yml --repo Jalez/kehikko --ref main -f module="$MODULE" -f version="$VERSION"
+          echo "The update feed was asked to rebuild for $MODULE $VERSION."
