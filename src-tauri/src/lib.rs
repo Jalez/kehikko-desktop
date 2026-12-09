@@ -15,7 +15,7 @@
 //! initialization scripts were measured not to reach subframes, so a module
 //! cannot see the bridge even if it looks for one.
 //!
-//! The host's own page reaches it in two places, and only those. This
+//! The host's own page reaches it in four places, and only those. This
 //! program carried no `invoke_handler` at all until the theme needed to survive
 //! a quit — see `remember_theme` at the bottom of this file for what was
 //! weighed. The second is the app updater (`update_status`, `check_for_update`
@@ -25,9 +25,13 @@
 //! app update. The third is "Keep working with the lid closed" (`lid_status`
 //! and `set_lid`, in `lid.rs`): it changes the machine, and only the process
 //! that owns the app's lifetime can promise to change it back on quit and
-//! check for a leftover on start. Talk yourself out of the next one before you
-//! add it.
+//! check for a leftover on start. The fourth is the feedback dialog's
+//! screenshot (`capture_available`, `capture_region`, in `capture.rs`): a
+//! module is another site's frame, a page cannot read its pixels, and only the
+//! program that owns the window can take that picture. Talk yourself out of
+//! the next one before you add it.
 
+mod capture;
 mod host;
 mod lid;
 mod links;
@@ -69,12 +73,12 @@ pub fn watch_fullscreen(window: &tauri::WebviewWindow) {
     let w = window.clone();
     let start = w.is_fullscreen().unwrap_or(false);
     let was = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(start));
-    let _ = w.eval(&titlebar::fullscreen_script(start));
+    let _ = w.eval(titlebar::fullscreen_script(start));
     window.on_window_event(move |event| {
         if matches!(event, tauri::WindowEvent::Resized(_)) {
             let now = w.is_fullscreen().unwrap_or(false);
             if was.swap(now, Ordering::SeqCst) != now {
-                let _ = w.eval(&titlebar::fullscreen_script(now));
+                let _ = w.eval(titlebar::fullscreen_script(now));
             }
         }
     });
@@ -113,7 +117,9 @@ pub fn run() {
             update::check_for_update,
             update::apply_update,
             lid::lid_status,
-            lid::set_lid
+            lid::set_lid,
+            capture::capture_available,
+            capture::capture_region
         ])
         .setup(move |app| {
             let plan = host::plan();
@@ -136,6 +142,10 @@ pub fn run() {
             // setting says. See `lid.rs`.
             grant_commands_to(app, page_port, "lid-configured-port", "allow-lid");
             lid::start();
+
+            // The feedback screenshot, on a configured port too. See `capture.rs`.
+            grant_commands_to(app, page_port, "capture-configured-port", "allow-capture");
+            capture::serve_on(page_port);
 
             // Read before the window is built, because it decides the very
             // first frame. See `theme.rs`: this is an echo of the host's
@@ -198,7 +208,7 @@ pub fn run() {
                 })
                 .on_page_load(|webview, payload| {
                     let on = webview.is_fullscreen().unwrap_or(false);
-                    let _ = webview.eval(&titlebar::fullscreen_script(on));
+                    let _ = webview.eval(titlebar::fullscreen_script(on));
                     // The update's state lives on this side; a page that has
                     // just loaded is told where it is.
                     if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
@@ -462,7 +472,7 @@ fn go(handle: &tauri::AppHandle, page: &str, shown: std::time::Instant) {
         /* Parsed only to refuse what is not a URL before it reaches a script;
            the string itself goes in as a JSON literal. */
         if page.parse::<tauri::Url>().is_ok() {
-            let _ = window.eval(&format!("location.replace({})", quote(page)));
+            let _ = window.eval(format!("location.replace({})", quote(page)));
         }
     }
 
@@ -676,18 +686,24 @@ fn remember_theme(app: tauri::AppHandle, theme: String) {
     }
 }
 
+/// The ports the host's page is served on that the static capabilities name:
+/// 4170 for the host this app carries, 4181 for a checkout's page. Not
+/// `host::HOST_PORTS`, the range the bundled host may take.
+pub(crate) const GRANTED_PORTS: [u16; 2] = [host::BUNDLED_PORT, host::DEFAULT_API_PORT + 1];
+
 /// Grant a permission's commands to the port the host is actually on, when
 /// that is not one the static capabilities already name.
 ///
-/// The static capabilities (`update.json`, `lid.json`) name 4170 (the bundled
-/// host) and 4181 (a checkout), as `theme.json` does. But the bundled host's
-/// port is configurable (`$KEHIKKO_PORT`, `{"port": …}`), and an Updates menu
-/// on 4171 whose "restart" is refused is worse than none. So the one origin
+/// The static capabilities (`update.json`, `lid.json`, `capture.json`) name
+/// `GRANTED_PORTS`: 4170 (the bundled host) and 4181 (a checkout), as
+/// `theme.json` does. But the bundled host's port is configurable
+/// (`$KEHIKKO_PORT`, `{"port": …}`), and an Updates menu on 4171 whose
+/// "restart" is refused is worse than none. So the one origin
 /// this window will show the host on is added at runtime — the same commands,
 /// the same window, one more loopback origin, decided by this program and not
 /// by the page.
 fn grant_commands_to(app: &tauri::App, port: u16, identifier: &str, permission: &str) {
-    if port == 4170 || port == 4181 {
+    if GRANTED_PORTS.contains(&port) {
         return;
     }
     let capability = tauri::ipc::CapabilityBuilder::new(identifier)

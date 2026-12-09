@@ -525,7 +525,7 @@ fn push(app: &AppHandle) {
 /// page, loses nothing.
 pub fn replay(window: &WebviewWindow) {
     if window.app_handle().try_state::<Updates>().is_some() {
-        let _ = window.eval(&call(&status(window.app_handle())));
+        let _ = window.eval(call(&status(window.app_handle())));
     }
 }
 

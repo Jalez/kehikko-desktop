@@ -1,0 +1,15 @@
+#  The two capture commands, made nameable. See `theme.toml` for why an
+#  application command needs a permission file before any page can reach it,
+#  and `src/capture.rs` for the commands.
+#
+#  `capture_available` takes nothing and says `{ "version": 1 }`.
+#  `capture_region` takes one rect, refuses any rect that is not inside the
+#  window's web view, and answers a PNG of that part of THIS app's own web view
+#  to the page that asked: no file is written, nothing is sent elsewhere, and the
+#  picture is never logged. It reads no other window and not the screen, which is
+#  why no Screen Recording permission is involved.
+
+[[permission]]
+identifier = "allow-capture"
+description = "Allows the host's page to take a picture of part of this app's own window, for the feedback dialog's screenshot."
+commands.allow = ["capture_available", "capture_region"]

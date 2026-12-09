@@ -303,6 +303,21 @@ port (`grant_commands_to` in `lib.rs`) — an Updates menu whose "restart"
 is refused would be worse than none. The contract is in
 [How updates work](#how-updates-work).
 
+### And the feedback screenshot's two
+
+`capture_available` and `capture_region` (`src/capture.rs`), so the host's
+feedback dialog can attach a picture of one container, module frame included —
+which a page cannot take, the frame being another site's. It is
+`WKWebView.takeSnapshot` of this window's own view: no other window, not the
+screen, no Screen Recording permission. Same pattern again:
+`permissions/capture.toml`, `capabilities/capture.json`, window `main`, 4170
+and 4181, a configured port granted at runtime by `grant_commands_to`; and
+`capture_region` itself refuses a call that is not the host's page in window
+`main` (`caller_allowed`) and a rect that is not inside the view (`region`).
+The picture goes back to the page that asked and nowhere else. The contract is
+at the top of `src/capture.rs`; what only a screen can show is in
+`src-tauri/HAND-TESTS.md`.
+
 ### What `background_color` does on macOS, and what it does not
 
 Do not assume it covers everything. It reaches two layers and misses a third:
@@ -690,6 +705,7 @@ src-tauri/src/rendering.rs  one private WebKit call, so the page keeps painting
 src-tauri/src/theme.rs      the remembered theme, and why the copy is not the truth
 src-tauri/src/update.rs     the updater engine: check, download, install; the host draws the UI
 src-tauri/src/lid.rs        keep working with the lid closed: pmset disablesleep, and undoing it on quit, crash or battery
+src-tauri/src/capture.rs    a picture of part of the app's own web view, for the host's feedback dialog
 src-tauri/tauri.bundled.conf.json  the bundled host (externalBin), merged at build
 src-tauri/Entitlements.plist       JIT entitlements for the bundled host
 src-tauri/binaries/         the host binary, built per target (gitignored)
