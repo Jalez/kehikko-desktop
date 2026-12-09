@@ -34,6 +34,7 @@
 mod capture;
 mod filewatch;
 mod host;
+mod launch;
 mod lid;
 mod links;
 #[cfg(target_os = "macos")]
@@ -304,7 +305,7 @@ pub fn run() {
                         // Not ours to watch or to stop. See `bring_up`.
                         Brought::Adopted => return,
                         Brought::Ours(child) => {
-                            go(&handle, &page);
+                            go(&handle, &plan, &page);
                             watch_for_restart(handle.clone());
                             let mut life = Shell { handle: &handle, plan: &plan, page: &page };
                             if supervise::run(&mut life, child) == supervise::Outcome::Stopped {
@@ -516,7 +517,14 @@ fn wait_until_up(
 /// The drawing waits instead — it only appears once the wait has passed 300 ms
 /// (`--wait` in `dist/index.html`), so a fast start shows no half-drawn cube
 /// to cut off.
-fn go(handle: &tauri::AppHandle, page: &str) {
+///
+/// Opened with the host's launch code (`launch.rs`), read afresh from the
+/// host's secret file each time — a host brought back after a crash minted a
+/// new one — so the page is given its session; the host then sends the window
+/// on to `page` without the code.
+fn go(handle: &tauri::AppHandle, plan: &host::Plan, page: &str) {
+    let opened = launch::address(plan.api_port(), page);
+    let page = opened.as_str();
     // Only for the waiting room's own document to have committed (see
     // `ready::Latch`), which is milliseconds after the window is built.
     ROOM_LOADED.wait(Duration::from_secs(3));
@@ -640,7 +648,7 @@ fn bring_up(handle: &tauri::AppHandle, plan: &host::Plan, page: &str) -> Brought
         say(handle, &format!(
             "Found a host already answering on {page}. Using it — this window will not stop it when you quit, because it did not start it."
         ), Phase::Adopted);
-        go(handle, page);
+        go(handle, plan, page);
         return Brought::Adopted;
     }
     let started = match plan {
@@ -687,7 +695,7 @@ impl supervise::Lifecycle for Shell<'_> {
     }
 
     fn up_again(&mut self) {
-        go(self.handle, self.page);
+        go(self.handle, self.plan, self.page);
     }
 
     fn give_up(&mut self) {
