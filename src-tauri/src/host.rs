@@ -64,6 +64,15 @@ impl Plan {
             Plan::Bundled { port, .. } => *port,
         }
     }
+
+    /// The host's own port, where its API, its launch landing and its secret
+    /// file (`launch.rs`) are: the page's port when bundled, one below it in a checkout.
+    pub fn api_port(&self) -> u16 {
+        match self {
+            Plan::Checkout(s) => s.api_port,
+            Plan::Bundled { port, .. } => *port,
+        }
+    }
 }
 
 /// Decide which host to run. In order:
