@@ -637,16 +637,39 @@ fn bring_up(handle: &tauri::AppHandle, plan: &host::Plan, page: &str) -> Brought
             ), Phase::Failed);
             return Brought::Failed;
         }
-        say(handle, &format!(
-            "Found a host already answering on {page}. Using it — this window will not stop it when you quit, because it did not start it."
-        ), Phase::Adopted);
-        go(handle, page);
-        return Brought::Adopted;
+        // Ours, but not a host that answers: the host before this one still going (a restart,
+        // a quit and reopen). Its port is waited for, never traded for another: every agent
+        // conversation holds its doors by this address (Jalez/kehikko#691, `host::kept_port`).
+        if !host::healthy(port) {
+            say(handle, &format!("Waiting for port {port}, where Kehikot answered last time, to be released…"), Phase::Starting);
+            let found = host::wait_for_seat(port, host::PORT_RELEASE_WAIT, host::seat, |pause| {
+                std::thread::sleep(pause);
+                pause
+            });
+            if found == host::Seat::Taken {
+                say(handle, &host::port_held_sentence(port, host::PORT_RELEASE_WAIT), Phase::Failed);
+                return Brought::Failed;
+            }
+        }
+        if host::listening(port) {
+            say(handle, &format!(
+                "Found a host already answering on {page}. Using it — this window will not stop it when you quit, because it did not start it."
+            ), Phase::Adopted);
+            if matches!(plan, host::Plan::Bundled { .. }) {
+                host::remember_port(port);
+            }
+            go(handle, page);
+            return Brought::Adopted;
+        }
     }
     let started = match plan {
         host::Plan::Checkout(settings) => run_checkout(handle, settings, page),
         host::Plan::Bundled { binary, port } => run_bundled(handle, binary, *port, page),
     };
+    // The port it answered on is the one the next launch comes back to (`host::kept_port`).
+    if started.is_some() && matches!(plan, host::Plan::Bundled { .. }) {
+        host::remember_port(port);
+    }
     started.map_or(Brought::Failed, Brought::Ours)
 }
 

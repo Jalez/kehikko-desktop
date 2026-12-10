@@ -132,7 +132,8 @@ fn sidecar() -> Option<PathBuf> {
 }
 
 /// The bundled host's port: `$KEHIKKO_PORT`, then `"port"` in the config file,
-/// then the first seat in `HOST_PORTS` (`choose_port`).
+/// then the port it was seated on last time (`kept_port`), then the first seat
+/// in `HOST_PORTS` (`choose_port`).
 fn bundled_port() -> u16 {
     if let Some(p) = std::env::var("KEHIKKO_PORT")
         .ok()
@@ -147,7 +148,73 @@ fn bundled_port() -> u16 {
         return p;
     }
     let avoid = registered_ports();
-    choose_port(&avoid, seat, ephemeral_port)
+    kept_port(read_kept_port(), &avoid).unwrap_or_else(|| choose_port(&avoid, seat, ephemeral_port))
+}
+
+/// Where the port the bundled host was last seated on is kept: one number, beside the config file.
+pub fn port_file() -> PathBuf {
+    home().join(".config").join("kehikko-desktop").join("host-port")
+}
+
+fn read_kept_port() -> Option<u16> {
+    std::fs::read_to_string(port_file()).ok()?.trim().parse().ok()
+}
+
+/// The port the bundled host was seated on last time, when it may be used again: never a
+/// checkout's, never one a module's registration names now. Pure.
+///
+/// ## Why a restart comes back to it (Jalez/kehikko#691)
+///
+/// Every agent conversation running when Kehikot restarts holds its doors by address —
+/// `http://127.0.0.1:<port>/mcp?kehikot-place=…` in the MCP config it was started with, and
+/// the person's saved entries too. A host seated on another port after a restart leaves every
+/// one of them pointing at nothing, and the conversations lose their place. So the port is not
+/// chosen afresh on each launch: it is the one used before, and `bring_up` waits for it to be
+/// released (`wait_for_seat`) rather than move on.
+pub fn kept_port(kept: Option<u16>, avoid: &[u16]) -> Option<u16> {
+    kept.filter(|p| *p != 0 && !CHECKOUT_PORTS.contains(p) && !avoid.contains(p))
+}
+
+/// Keep the port the bundled host answered on, for the next launch. Written only when it changed.
+pub fn remember_port(port: u16) {
+    if read_kept_port() == Some(port) {
+        return;
+    }
+    let file = port_file();
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&file, format!("{port}\n"));
+}
+
+/// How long `bring_up` waits for the bundled host's port to be released before it says why it cannot start there.
+pub const PORT_RELEASE_WAIT: Duration = Duration::from_secs(20);
+
+/// Wait, at most `bound`, until `port` is free or holds a Kehikot host of this user (`seat`).
+/// What was found last: `Seat::Taken` when the bound ran out. `seat` and `sleep` are injected:
+/// pure for a test. The port's release sends no event, so it is asked every quarter second
+/// while it waits; only at a start, and never longer than `bound`.
+pub fn wait_for_seat(port: u16, bound: Duration, seat: impl Fn(u16) -> Seat, mut sleep: impl FnMut(Duration) -> Duration) -> Seat {
+    let mut waited = Duration::ZERO;
+    loop {
+        let now = seat(port);
+        if now != Seat::Taken || waited >= bound {
+            return now;
+        }
+        waited += sleep(Duration::from_millis(250));
+    }
+}
+
+/// What the window says when the bundled host's port was never released.
+pub fn port_held_sentence(port: u16, waited: Duration) -> String {
+    format!(
+        "Port {port}, where Kehikot answered last time, is still held by another program after {} seconds, so Kehikot \
+         did not start: on another port, every agent conversation started before would lose its connection to Kehikot. \
+         Quit the program holding it (`lsof -nP -iTCP:{port} -sTCP:LISTEN` names it) and press Restart. To move Kehikot \
+         for good, set {{\"port\": 4171}} in {}.",
+        waited.as_secs(),
+        config_path().display()
+    )
 }
 
 /// The ports the bundled host may take, in order: 4170 first, then the rest of
@@ -202,7 +269,7 @@ pub fn choose_port(avoid: &[u16], seat: impl Fn(u16) -> Seat, os: impl FnOnce() 
 /// a host that is still starting opens its port before it is healthy, and a
 /// second host beside it would be the very thing this avoids. The rest of the
 /// range is asked once, so a full range does not hold the window for a minute.
-fn seat(port: u16) -> Seat {
+pub fn seat(port: u16) -> Seat {
     if !listening(port) {
         return Seat::Free;
     }
@@ -720,6 +787,45 @@ mod port_tests {
         for p in choose_port_candidates() {
             assert!(!(7800..=9100).contains(&p));
         }
+    }
+
+    /// Jalez/kehikko#691: a restart comes back to the port it answered on, so every agent
+    /// conversation's doors still point at Kehikot.
+    #[test]
+    fn a_restart_comes_back_to_the_port_it_had() {
+        assert_eq!(kept_port(Some(4171), &[]), Some(4171));
+        assert_eq!(kept_port(None, &[]), None);
+        // Never a checkout's port, nor one a module's registration names now.
+        assert_eq!(kept_port(Some(DEFAULT_API_PORT), &[]), None);
+        assert_eq!(kept_port(Some(4171), &[4171]), None);
+    }
+
+    #[test]
+    fn waits_for_the_port_to_be_released_instead_of_moving() {
+        let asked = std::cell::Cell::new(0);
+        let seat = |_p: u16| {
+            asked.set(asked.get() + 1);
+            if asked.get() < 4 { Seat::Taken } else { Seat::Free }
+        };
+        assert_eq!(wait_for_seat(4170, PORT_RELEASE_WAIT, seat, |pause| pause), Seat::Free);
+        assert_eq!(asked.get(), 4);
+        // A host of this user that comes up there is taken as it is.
+        assert_eq!(wait_for_seat(4170, PORT_RELEASE_WAIT, |_| Seat::Host, |pause| pause), Seat::Host);
+    }
+
+    #[test]
+    fn says_why_when_the_port_is_never_released() {
+        let mut waited = Duration::ZERO;
+        let found = wait_for_seat(4170, Duration::from_secs(2), |_| Seat::Taken, |pause| {
+            waited += pause;
+            pause
+        });
+        assert_eq!(found, Seat::Taken);
+        assert_eq!(waited, Duration::from_secs(2));
+        let said = port_held_sentence(4170, Duration::from_secs(2));
+        assert!(said.contains("Port 4170"));
+        assert!(said.contains("lsof -nP -iTCP:4170"));
+        assert!(said.contains("press Restart"));
     }
 
     fn choose_port_candidates() -> Vec<u16> {
