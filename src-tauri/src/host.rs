@@ -338,6 +338,30 @@ pub fn ports_in(text: &str) -> Vec<u16> {
 /// offers a restart nothing would carry out.
 pub const RESTART_VAR: &str = "KEHIKKO_RESTART_FILE";
 
+/// The private port a host behind the shell's front listens on (`front.rs`).
+/// Plumbing between this shell and the host, so a `KEHIKKO_` name.
+pub const LISTEN_PORT_VAR: &str = "KEHIKKO_LISTEN_PORT";
+/// The shell's socket that says which caller is behind each connection it
+/// passes on (`front.rs`, `server/base/front.ts` in the host).
+pub const FRONT_RECORDS_VAR: &str = "KEHIKKO_FRONT_RECORDS";
+
+/// Where a host behind the front listens, and where it asks who called.
+pub struct Behind {
+    pub listen: u16,
+    pub records: PathBuf,
+}
+
+/// The front's records socket: in the machine directory, beside the host's
+/// own state (`~/Library/Application Support/Kehikot/`). A short name: a Unix
+/// socket's path is limited to about a hundred bytes.
+pub fn front_socket() -> PathBuf {
+    // A scratch build on spare ports names its own, so it never takes the running app's.
+    if let Some(path) = std::env::var_os(FRONT_RECORDS_VAR).filter(|p| !p.is_empty()) {
+        return PathBuf::from(path);
+    }
+    home().join("Library/Application Support/Kehikot/front.sock")
+}
+
 /// The variable that tells the host which app it runs in, so the host's own
 /// log (`host.log`) says it on its start line. The version is the tag's,
 /// stamped into `Cargo.toml` at release (`release.yml`).
@@ -617,7 +641,7 @@ pub fn start(dir: &Path, script: &Path, api_port: u16) -> std::io::Result<Child>
 ///
 /// Both starts carry the work network (`network::for_host`): the system's
 /// proxy, loopback always kept out of it, and the system's certificates.
-pub fn start_sidecar(binary: &Path, port: u16) -> std::io::Result<Child> {
+pub fn start_sidecar(binary: &Path, port: u16, behind: Option<&Behind>) -> std::io::Result<Child> {
     let mut cmd = Command::new(binary);
     cmd.current_dir(home())
         .env("PORT", port.to_string())
@@ -631,6 +655,11 @@ pub fn start_sidecar(binary: &Path, port: u16) -> std::io::Result<Child> {
         // listens for the host saying it is up.
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
+    // Behind the shell's front (`front.rs`): it listens on a private port, and
+    // `PORT` stays the public one every address it gives out names.
+    if let Some(behind) = behind {
+        cmd.env(LISTEN_PORT_VAR, behind.listen.to_string()).env(FRONT_RECORDS_VAR, &behind.records);
+    }
 
     #[cfg(unix)]
     {
@@ -648,6 +677,12 @@ pub fn start_sidecar(binary: &Path, port: u16) -> std::io::Result<Child> {
 /// a page that has to be reloaded. Twelve lines of HTTP/1.0 rather than an
 /// HTTP client, for one status line.
 pub fn healthy(port: u16) -> bool {
+    healthy_at(port, port)
+}
+
+/// `healthy`, asked on `port` in the name of `named`: a host behind the front
+/// listens privately and answers only to its public name (its `Host` rule).
+pub fn healthy_at(port: u16, named: u16) -> bool {
     use std::io::{Read, Write};
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else {
@@ -656,7 +691,7 @@ pub fn healthy(port: u16) -> bool {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     let request = format!(
-        "GET /host/health HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        "GET /host/health HTTP/1.0\r\nHost: 127.0.0.1:{named}\r\nConnection: close\r\n\r\n"
     );
     if stream.write_all(request.as_bytes()).is_err() {
         return false;
