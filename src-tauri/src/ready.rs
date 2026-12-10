@@ -50,7 +50,10 @@ pub fn ready_line(line: &str, port: u16) -> bool {
 /// stops, so the reading never stops while the child lives. A write to our own
 /// stdout that fails (an app launched from Finder has none worth the name) is
 /// dropped, not a reason to stop draining.
-pub fn watch(stdout: impl Read + Send + 'static, port: u16) -> Receiver<()> {
+///
+/// A line where the host says what it is doing (`steps::host_step`) is handed to
+/// `heard`, until the ready line: the waiting room shows it.
+pub fn watch(stdout: impl Read + Send + 'static, port: u16, heard: impl Fn(String) + Send + 'static) -> Receiver<()> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut told = false;
@@ -66,9 +69,15 @@ pub fn watch(stdout: impl Read + Send + 'static, port: u16) -> Receiver<()> {
             let _ = out.write_all(&line);
             let _ = out.flush();
             drop(out);
-            if !told && ready_line(&String::from_utf8_lossy(&line), port) {
+            if told {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&line);
+            if ready_line(&text, port) {
                 told = true;
                 let _ = tx.send(());
+            } else if let Some(sentence) = crate::steps::host_step(&text) {
+                heard(sentence);
             }
         }
         // Dropping `tx` here tells the wait that no line is coming.
@@ -278,7 +287,7 @@ mod tests {
     #[test]
     fn watch_passes_lines_through_and_signals_once() {
         let text = "starting\nthe canvas is at http://127.0.0.1:4170\nthe canvas is at http://127.0.0.1:4170\n";
-        let rx = watch(std::io::Cursor::new(text.as_bytes().to_vec()), 4170);
+        let rx = watch(std::io::Cursor::new(text.as_bytes().to_vec()), 4170, |_| {});
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(()));
         // Then the reader ends with the input, and says nothing more.
         assert_eq!(
@@ -292,11 +301,26 @@ mod tests {
         let rx = watch(
             std::io::Cursor::new(b"the canvas is at http://127.0.0.1:4171\n".to_vec()),
             4170,
+            |_| {},
         );
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2)),
             Err(RecvTimeoutError::Disconnected)
         );
+    }
+
+    #[test]
+    fn watch_hands_on_the_hosts_steps_until_it_is_ready() {
+        let text = "kehikot step: Opening the database.\nsomething else\nkehikot step: Reading each project's spaces.\n\
+                    the canvas is at http://127.0.0.1:4170\nkehikot step: Too late.\n";
+        let (tx, heard) = mpsc::channel();
+        let rx = watch(std::io::Cursor::new(text.as_bytes().to_vec()), 4170, move |s| {
+            let _ = tx.send(s);
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(()));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Err(RecvTimeoutError::Disconnected));
+        let heard: Vec<String> = heard.try_iter().collect();
+        assert_eq!(heard, vec!["Opening the database.", "Reading each project's spaces."]);
     }
 
     #[test]

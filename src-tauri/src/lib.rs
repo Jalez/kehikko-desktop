@@ -40,6 +40,7 @@ mod links;
 mod menu;
 mod network;
 mod ready;
+mod steps;
 mod relaunch;
 mod rendering;
 mod supervise;
@@ -110,8 +111,12 @@ static STOPPING: AtomicBool = AtomicBool::new(false);
 /// The waiting room's Restart button, pressed.
 static RESTART: supervise::Signal = supervise::Signal::new();
 
-/// What the waiting room was last told, for when it is loaded again.
-static SAID: Mutex<Option<(&'static str, String)>> = Mutex::new(None);
+/// What the waiting room was last told, for when it is loaded again: the phase,
+/// the words, and the headline when a step of the start set it.
+static SAID: Mutex<Option<(&'static str, String, Option<&'static str>)>> = Mutex::new(None);
+
+/// The step the start is on. See `steps.rs`.
+static STEPS: Mutex<steps::Steps> = Mutex::new(steps::Steps::new());
 
 pub fn run() {
     // Before any thread exists, because it edits the environment. A relaunch
@@ -317,7 +322,8 @@ pub fn run() {
                         return;
                     }
                     RESTART.take();
-                    say(&handle, "Starting the host again…", Phase::Starting);
+                    // Nothing said here: the start says its own first step
+                    // (`steps.rs`), and saying it here too was one step said twice.
                 }
             });
 
@@ -379,7 +385,7 @@ fn run_checkout(handle: &tauri::AppHandle, settings: &host::Settings, page: &str
         return None;
     }
 
-    say(handle, &format!("Starting the host in {}…", settings.dir.display()), Phase::Starting);
+    step(handle, steps::Step::Launching { checkout: Some(settings.dir.display().to_string()) });
     forget_stale_restart();
 
     let mut child = match host::start(&settings.dir, &script, settings.api_port) {
@@ -389,13 +395,17 @@ fn run_checkout(handle: &tauri::AppHandle, settings: &host::Settings, page: &str
             return None;
         }
     };
+    step(handle, steps::Step::Answering);
 
     // The two minutes are for the case they were chosen for: a first run
     // installs dependencies, and a budget that gave up at five seconds would
     // report a broken host to everybody who had just cloned one.
     // A checkout's stdout stays the terminal (Vite's own colours and prompts),
     // so its page is asked for, not told about.
-    let up = wait_until_up(&mut child, ready::silent(), Duration::from_secs(120), || host::listening(page_port));
+    let up = wait_until_up(&mut child, ready::silent(), Duration::from_secs(120), || {
+        tick_step(handle);
+        host::listening(page_port)
+    });
     match up {
         ready::Up::Yes => return Some(child),
         ready::Up::Exited(status) => say(handle, &format!(
@@ -423,7 +433,7 @@ fn run_checkout(handle: &tauri::AppHandle, settings: &host::Settings, page: &str
 /// in `host::start_sidecar`), and nothing to install first, so a minute is a
 /// generous budget rather than a tight one.
 fn run_bundled(handle: &tauri::AppHandle, binary: &std::path::Path, port: u16, page: &str) -> Option<std::process::Child> {
-    say(handle, "Starting the host…", Phase::Starting);
+    step(handle, steps::Step::Launching { checkout: None });
     forget_stale_restart();
 
     let mut child = match host::start_sidecar(binary, port) {
@@ -433,13 +443,20 @@ fn run_bundled(handle: &tauri::AppHandle, binary: &std::path::Path, port: u16, p
             return None;
         }
     };
+    step(handle, steps::Step::Answering);
 
-    // The host says when it listens; see `ready.rs`.
+    // The host says what it is doing, then when it listens; see `ready.rs`.
     let said = match child.stdout.take() {
-        Some(stdout) => ready::watch(stdout, port),
+        Some(stdout) => {
+            let heard_by = handle.clone();
+            ready::watch(stdout, port, move |sentence| step(&heard_by, steps::Step::Host(sentence)))
+        }
         None => ready::silent(),
     };
-    let up = wait_until_up(&mut child, said, Duration::from_secs(60), || host::healthy(port));
+    let up = wait_until_up(&mut child, said, Duration::from_secs(60), || {
+        tick_step(handle);
+        host::healthy(port)
+    });
     match up {
         ready::Up::Yes => return Some(child),
         ready::Up::Exited(status) => say(handle, &format!(
@@ -517,6 +534,7 @@ fn wait_until_up(
 /// (`--wait` in `dist/index.html`), so a fast start shows no half-drawn cube
 /// to cut off.
 fn go(handle: &tauri::AppHandle, page: &str) {
+    step(handle, steps::Step::OpeningPage);
     // Only for the waiting room's own document to have committed (see
     // `ready::Latch`), which is milliseconds after the window is built.
     ROOM_LOADED.wait(Duration::from_secs(3));
@@ -548,8 +566,8 @@ fn go(handle: &tauri::AppHandle, page: &str) {
     });
 }
 
+/// What `say` says. A step of the start is `step` (`steps.rs`).
 enum Phase {
-    Starting,
     Adopted,
     Failed,
 }
@@ -571,26 +589,52 @@ enum Phase {
 /// with a `<` in it is a directory name and not markup.
 fn say(handle: &tauri::AppHandle, message: &str, phase: Phase) {
     let name = match phase {
-        Phase::Starting => "starting",
         Phase::Adopted => "adopted",
         Phase::Failed => "failed",
     };
-    *SAID.lock().unwrap_or_else(|e| e.into_inner()) = Some((name, message.to_string()));
+    // The start is over, one way or the other: its next step is said whatever it is.
+    STEPS.lock().unwrap_or_else(|e| e.into_inner()).reset();
+    tell(handle, name, message, None);
+}
+
+fn tell(handle: &tauri::AppHandle, phase: &'static str, message: &str, headline: Option<&'static str>) {
+    *SAID.lock().unwrap_or_else(|e| e.into_inner()) = Some((phase, message.to_string(), headline));
     if let Some(window) = handle.get_webview_window("main") {
-        let _ = window.eval(status_script(name, message));
+        let _ = window.eval(status_script(phase, message, headline));
     }
 }
 
-fn status_script(phase: &str, message: &str) -> String {
-    format!("window.kehikkoStatus && window.kehikkoStatus({}, {})", quote(phase), quote(message))
+/// The start moved to `next`: said once, however many times it is entered. See `steps.rs`.
+fn step(handle: &tauri::AppHandle, next: steps::Step) {
+    let said = STEPS.lock().unwrap_or_else(|e| e.into_inner()).enter(next, std::time::Instant::now());
+    if let Some(said) = said {
+        tell(handle, "starting", &said.detail, Some(said.headline));
+    }
+}
+
+/// A check the start makes anyway: the step's time, once it is worth saying, and a stuck step.
+fn tick_step(handle: &tauri::AppHandle) {
+    let said = STEPS.lock().unwrap_or_else(|e| e.into_inner()).tick(std::time::Instant::now());
+    if let Some(said) = said {
+        tell(handle, "starting", &said.detail, Some(said.headline));
+    }
+}
+
+fn status_script(phase: &str, message: &str, headline: Option<&str>) -> String {
+    format!(
+        "window.kehikkoStatus && window.kehikkoStatus({}, {}, {})",
+        quote(phase),
+        quote(message),
+        headline.map_or_else(|| "null".to_string(), quote)
+    )
 }
 
 /// Tell a waiting room that has just loaded what was last said: it was loaded
 /// again after the host's page (`back_to_the_waiting_room`), and missed it.
 fn say_again(webview: &tauri::WebviewWindow) {
     let said = SAID.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if let Some((phase, message)) = said {
-        let _ = webview.eval(status_script(phase, &message));
+    if let Some((phase, message, headline)) = said {
+        let _ = webview.eval(status_script(phase, &message, headline));
     }
 }
 
@@ -641,9 +685,10 @@ fn bring_up(handle: &tauri::AppHandle, plan: &host::Plan, page: &str) -> Brought
         // a quit and reopen). Its port is waited for, never traded for another: every agent
         // conversation holds its doors by this address (Jalez/kehikko#691, `host::kept_port`).
         if !host::healthy(port) {
-            say(handle, &format!("Waiting for port {port}, where Kehikot answered last time, to be released…"), Phase::Starting);
+            step(handle, steps::Step::PortHeld { port });
             let found = host::wait_for_seat(port, host::PORT_RELEASE_WAIT, host::seat, |pause| {
                 std::thread::sleep(pause);
+                tick_step(handle);
                 pause
             });
             if found == host::Seat::Taken {
