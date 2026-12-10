@@ -519,9 +519,10 @@ fn wait_until_up(
 /// to cut off.
 ///
 /// Opened with the host's launch code (`launch.rs`), read afresh from the
-/// host's secret file each time — a host brought back after a crash minted a
-/// new one — so the page is given its session; the host then sends the window
-/// on to `page` without the code.
+/// host's secret file each time — the host keeps one per port, but replaces a
+/// file it cannot trust and a person may delete it to rotate it — so the page
+/// is given its session; the host then sends the window on to `page` without
+/// the code.
 fn go(handle: &tauri::AppHandle, plan: &host::Plan, page: &str) {
     let opened = launch::address(plan.api_port(), page);
     let page = opened.as_str();
