@@ -232,7 +232,7 @@ export function parsePrNote(body: string | null | undefined): PrNote {
   if (declared?.kind === 'none') return { kind: 'none', declared: true }
   if (declared) {
     const note = out.filter((line) => !NONE.test(line))
-    if (!note.length) return { kind: 'invalid', reason: `"Kind: ${declared.kind}" has no line under it. Add one line on what a person using Kehikot notices (**Short bold lead.** One plain sentence.), or say \`Kind: none\`.` }
+    if (!note.length) return { kind: 'invalid', reason: `"Kind: ${declared.kind}" has no line under it. Add one line on what a person using Kehikot notices (**Headline of 2-4 words.** One plain sentence.), or say \`Kind: none\`.` }
     return { kind: 'note', change: declared.kind, declared: true, lines: note }
   }
   if (!out.length) return { kind: 'missing' }
