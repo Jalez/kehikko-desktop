@@ -127,6 +127,10 @@ jobs:
         env:
           FILE: ${{ steps.plan.outputs.notes_file }}
           VERSION: ${{ steps.plan.outputs.version }}
+          # The app's notes gather pull requests' lines, each checked when its pull request was: any
+          # number of changes, and a line merged before the headline rule only warns.
+          NOTES_ALL: '1'
+          NOTES_CHECK: warn
         run: bash dev/release/notes-gate.sh "$FILE" "$VERSION" > /dev/null
 
       - name: Check out the host commit's module-agnostic check

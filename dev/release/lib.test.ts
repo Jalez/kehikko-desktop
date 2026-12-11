@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -159,7 +159,7 @@ describe('collecting the notes of a release', () => {
     const gate = async (text: string) => {
       const file = join(dir, '0.1.89.md')
       writeFileSync(file, text)
-      const child = Bun.spawn(['bash', join(HERE, 'notes-gate.sh'), file], { stdout: 'pipe' })
+      const child = Bun.spawn(['bash', join(HERE, 'notes-gate.sh'), file], { stdout: 'pipe', env: { ...process.env, NOTES_CHECK: 'off' } })
       return { code: await child.exited, out: await new Response(child.stdout).text() }
     }
     const good = await gate(renderNotes(collectNotes([pr(1, 'a', '## Release note\n**Faster start.** The canvas opens sooner.')])))
@@ -167,6 +167,26 @@ describe('collecting the notes of a release', () => {
     expect(await gate('Kind: feature\n\n- **A thing.** It works now.\n')).toEqual({ code: 0, out: '\n- **A thing.** It works now.\n' })
     expect((await gate('- TODO write this\n')).code).toBe(1)
     expect((await gate('Nothing as a bullet.\n')).code).toBe(1)
+  })
+
+  test("the protocol's headline check refuses at the line, or only warns, or counts nothing for the app", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'notes-gate-'))
+    /* A stand-in for the protocol's checker: refuses every file, and says which flags it was given. */
+    mkdirSync(join(dir, 'checker', 'bin'), { recursive: true })
+    writeFileSync(join(dir, 'checker', 'bin', 'check-release-notes.ts'), "console.log(`::error file=x,line=3::too long ${process.argv.slice(2, -1).join(' ')}`); process.exit(1)\n")
+    const file = join(dir, '0.1.89.md')
+    writeFileSync(file, 'Kind: fix\n\n- **A headline far too long to read at a glance.** Detail.\n')
+    const gate = async (env: Record<string, string>) => {
+      const child = Bun.spawn(['bash', join(HERE, 'notes-gate.sh'), file], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, NOTES_CHECKER_DIR: join(dir, 'checker'), ...env } })
+      return { code: await child.exited, out: await new Response(child.stdout).text(), err: await new Response(child.stderr).text() }
+    }
+    const refused = await gate({})
+    expect(refused).toMatchObject({ code: 1, out: '' })
+    expect(refused.err).toContain('::error file=x,line=3::too long')
+    const warned = await gate({ NOTES_CHECK: 'warn', NOTES_ALL: '1' })
+    expect(warned.code).toBe(0)
+    expect(warned.err).toContain('::warning file=x,line=3::too long --all')
+    expect(warned.out).toContain('**A headline far too long')
   })
 })
 

@@ -99,7 +99,15 @@ small host-commit line). The rules below are for writing a PR's line (and a
 module's `notes/<version>.md`). No download or install text: people know how to
 install an app.
 
-- Write each line `**Short bold lead.** One or two plain sentences.`
+- Write each line `**Headline.** One or two plain sentences.` The headline is
+  what What's new and the Updates menu show first: 2–4 words ("Space runs
+  chart", "Held port on restart"), never more than 6. The sentences after it
+  are optional, at most 240 characters, shown when the person opens the change.
+  The format is the protocol's (Jalez/kehikko-protocol, docs/release-notes.md),
+  and `dev/release/notes-gate.sh` runs its check (`kehikot-check-release-notes`):
+  a module release's notes are refused at the offending line, 1–5 changes, each
+  under `#### New` / `#### Fixed` / `#### Breaking` or the file's `Kind:` line;
+  a pull request's line is refused by the host's release-note check.
 - From the person's side: what they see, can now do, or no longer suffer. Name
   the place in the app ("the Updates menu", "a module's header").
 - No commit hashes, PR numbers, file or function names, protocol versions,
