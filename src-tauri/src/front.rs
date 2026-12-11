@@ -47,9 +47,15 @@ pub const HOLD: Duration = Duration::from_secs(30);
 /// How often a held connection tries the host again.
 const RETRY: Duration = Duration::from_millis(100);
 
-/// Connections passed on at once; past it a new one is closed at once rather
-/// than given two more threads.
-pub const MOST: usize = 512;
+/// Connections passed on at once. Every agent session keeps a few keep-alive
+/// connections and an event stream per door it has, so a dozen sessions at work
+/// hold hundreds (#795: 150 on a quiet machine). Past it a new connection is not
+/// dropped — that was an `ECONNRESET` for a call the host would have answered —
+/// but told in HTTP that Kehikot is busy, and when to try again (`busy`).
+pub const MOST: usize = 4096;
+
+/// How long a caller told Kehikot is restarting or busy is asked to wait, in seconds.
+pub const RETRY_AFTER_S: u64 = 5;
 
 /// The shell's records, by its own end's port towards the host.
 #[derive(Default)]
@@ -85,6 +91,8 @@ pub struct Front {
     backend: AtomicU16,
     pub records: Records,
     open: AtomicUsize,
+    /// `MOST`, or fewer in a test.
+    most: AtomicUsize,
 }
 
 impl Front {
@@ -100,6 +108,7 @@ impl Front {
             backend: AtomicU16::new(0),
             records: Records::default(),
             open: AtomicUsize::new(0),
+            most: AtomicUsize::new(MOST),
         });
         for listener in [v4, v6] {
             let front = front.clone();
@@ -126,6 +135,11 @@ impl Front {
 
     pub fn backend(&self) -> u16 {
         self.backend.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub fn set_most(&self, most: usize) {
+        self.most.store(most, Ordering::SeqCst);
     }
 }
 
@@ -155,8 +169,9 @@ fn answer_one(records: &Records, stream: UnixStream) {
 fn accept(front: Arc<Front>, listener: TcpListener) {
     for client in listener.incoming() {
         let Ok(client) = client else { continue };
-        if front.open.load(Ordering::SeqCst) >= MOST {
-            drop(client);
+        if front.open.load(Ordering::SeqCst) >= front.most.load(Ordering::SeqCst) {
+            /* On a thread of its own: answering waits a moment for the request to be read. */
+            std::thread::spawn(move || refuse(client, 503, "Kehikot is busy: too many connections are open. Nothing was done; try again in a moment."));
             continue;
         }
         front.open.fetch_add(1, Ordering::SeqCst);
@@ -190,9 +205,9 @@ pub fn reach(backend: impl Fn() -> u16, hold: Duration) -> Option<TcpStream> {
 fn pass_on(front: &Front, client: TcpStream) {
     let Ok(caller) = client.peer_addr().map(|a| a.port()) else { return };
     let Some(up) = reach(|| front.backend(), HOLD) else {
-        // Nothing came: the caller sees the connection close, as it would have
-        // seen it refused, only later.
-        let _ = client.shutdown(Shutdown::Both);
+        // Nothing came: the caller is told so, in HTTP, with when to try again —
+        // never a bare close, which a client reads as a reset (#795).
+        refuse(client, 503, "Kehikot is restarting and did not come back within 30 seconds. Nothing was done; try again in a moment.");
         return;
     };
     let Ok(ours) = up.local_addr().map(|a| a.port()) else { return };
@@ -202,6 +217,52 @@ fn pass_on(front: &Front, client: TcpStream) {
     let _ = up.set_nodelay(true);
     pipe(client, up);
     front.records.take(ours);
+}
+
+/// Answer a connection the front cannot pass on with an HTTP status and words,
+/// `Retry-After` and `Connection: close`. What the caller sent is read first
+/// (up to a moment, and 64 KB): a socket closed with unread bytes in it is
+/// RESET, and the caller would see `ECONNRESET` instead of the words. The body
+/// is JSON with `error`, which an MCP client shows. Pure HTTP/1.1, no client
+/// state: a caller that sent nothing still gets it.
+pub fn refuse(mut client: TcpStream, status: u16, why: &str) {
+    let _ = client.set_read_timeout(Some(Duration::from_millis(200)));
+    let mut sink = [0u8; 8192];
+    let mut read = 0usize;
+    while read < 64 * 1024 {
+        match client.read(&mut sink) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(_) => break,
+        }
+    }
+    let body = format!("{{\"ok\":false,\"error\":{}}}", json_text(why));
+    let head = format!(
+        "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nRetry-After: {RETRY_AFTER_S}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        if status == 503 { "Service Unavailable" } else { "Error" },
+        body.len()
+    );
+    let _ = client.write_all(head.as_bytes());
+    let _ = client.write_all(body.as_bytes());
+    let _ = client.shutdown(Shutdown::Write);
+    // Read whatever else comes until the caller closes, so the close is a FIN on both sides.
+    let _ = client.set_read_timeout(Some(Duration::from_millis(500)));
+    while matches!(client.read(&mut sink), Ok(n) if n > 0) {}
+}
+
+/// A JSON string literal, for the one line `refuse` says.
+fn json_text(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Bytes both ways until both are done. Each direction that ends closes the
@@ -303,6 +364,50 @@ mod tests {
         c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         c.read_exact(&mut back).unwrap();
         assert_eq!(&back, b"ping");
+    }
+
+    /// #795: past the cap a connection was dropped, which the caller read as ECONNRESET for a call the host would have
+    /// answered. Now it is told, in HTTP, that Kehikot is busy and when to try again; and below the cap all pass.
+    #[test]
+    fn past_the_cap_a_caller_is_told_busy_never_reset() {
+        let public = spare_port().unwrap();
+        let front = Front::open(public, &scratch("cap")).unwrap();
+        let (inner, _told) = host(front.clone());
+        front.up(inner);
+        front.set_most(2);
+        // Two held open: the cap is reached.
+        let mut held = Vec::new();
+        for _ in 0..2 {
+            let mut c = TcpStream::connect(("127.0.0.1", public)).unwrap();
+            c.write_all(b"x").unwrap();
+            let mut b = [0u8; 1];
+            c.read_exact(&mut b).unwrap();
+            held.push(c);
+        }
+        let mut third = TcpStream::connect(("127.0.0.1", public)).unwrap();
+        third.write_all(b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+        third.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut said = String::new();
+        third.read_to_string(&mut said).unwrap();
+        assert!(said.starts_with("HTTP/1.1 503 "), "{said}");
+        assert!(said.contains("Retry-After: 5"));
+        assert!(said.contains("Kehikot is busy"));
+        drop(held);
+    }
+
+    #[test]
+    fn a_refusal_is_read_whole_by_a_caller_that_sent_a_body() {
+        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (c, _) = listener.accept().unwrap();
+            refuse(c, 503, "Kehikot is restarting and did not come back within 30 seconds. Nothing was done; try again in a moment.");
+        });
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.write_all(&vec![b'a'; 20_000]).unwrap();
+        let mut said = String::new();
+        c.read_to_string(&mut said).unwrap();
+        assert!(said.contains("\"error\":\"Kehikot is restarting"), "{said}");
     }
 
     #[test]
