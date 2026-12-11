@@ -571,6 +571,7 @@ pub fn apply(app: &AppHandle) {
         // Stop what we started before we go, or the new version could find
         // the old host still on its port and adopt it. Then relaunch so that
         // it comes back in front — see `relaunch.rs`.
+        crate::applog::say(crate::applog::Why::AppUpdate, "the person pressed Restart to update the app");
         crate::reap();
         crate::relaunch::relaunch(&app);
     });
@@ -585,6 +586,14 @@ pub fn apply(app: &AppHandle) {
 /// administrator password through AppleScript on the main thread, which is
 /// where the exit events run; Tauri runs a main-thread task inline when it is
 /// already on the main thread, so that path does not deadlock.
+/// Whether a downloaded release waits to be installed: then a restart the host
+/// asks for is the whole app's, so the copy that comes back is the new one.
+pub fn has_pending(app: &AppHandle) -> bool {
+    let Some(s) = state(app) else { return false };
+    let inner = s.lock();
+    inner.pending.is_some() || matches!(inner.stage, Stage::Installing { .. })
+}
+
 pub fn install_pending(app: &AppHandle) {
     let Some(s) = state(app) else { return };
     let pending = {

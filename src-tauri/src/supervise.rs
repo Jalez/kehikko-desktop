@@ -59,6 +59,9 @@ pub enum Ended {
     Crashed,
     /// We stopped it: the app is quitting or restarting.
     Stopped,
+    /// We stopped it to start it again at once — the host asked, after an update
+    /// of its own (`watch_for_restart` in `lib.rs`): no failure, no wait.
+    Restart,
 }
 
 /// What one start came to, as `Lifecycle::start` sees it.
@@ -113,6 +116,19 @@ pub fn run<L: Lifecycle>(life: &mut L, mut child: L::Child) -> Outcome {
         }
         life.clean_up(child);
         let mut ran_for = life.now().saturating_duration_since(since);
+        if ended == Ended::Restart {
+            match life.start() {
+                Started::Up(started) => {
+                    child = started;
+                    since = life.now();
+                    failures = 0;
+                    life.up_again();
+                    continue;
+                }
+                Started::Elsewhere => return Outcome::Stopped,
+                Started::Down => ran_for = Duration::ZERO,
+            }
+        }
         loop {
             let (count, step) = after_stop(failures, ran_for);
             failures = count;
@@ -304,6 +320,21 @@ mod tests {
         // Crash, restart after 1 s, crash, restart after 2 s that never came up: three.
         assert_eq!(f.log.iter().filter(|l| l.starts_with("sleep")).count(), 2);
         assert!(f.log.contains(&"sleep 2s".to_string()));
+    }
+
+    #[test]
+    fn an_asked_restart_starts_it_again_at_once_and_counts_no_failure() {
+        let mut f = fake(
+            vec![(SOON, Ended::Crashed), (SOON, Ended::Restart), (SOON, Ended::Crashed), (SOON, Ended::Stopped)],
+            vec![true, true, true],
+        );
+        assert_eq!(run(&mut f, 1), Outcome::Stopped);
+        // The restart in the middle waited for nothing, and the crash after it is a first again (1 s).
+        let sleeps: Vec<&String> = f.log.iter().filter(|l| l.starts_with("sleep")).collect();
+        assert_eq!(sleeps, ["sleep 1s", "sleep 1s"]);
+        let at = f.log.iter().position(|l| l.ends_with("Restart")).unwrap();
+        assert!(f.log[at + 1].starts_with("clean"));
+        assert_eq!(f.log[at + 2..at + 4], ["start -> true", "go"]);
     }
 
     #[test]

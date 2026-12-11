@@ -31,8 +31,10 @@
 //! program that owns the window can take that picture. Talk yourself out of
 //! the next one before you add it.
 
+mod applog;
 mod capture;
 mod filewatch;
+mod front;
 mod host;
 mod lid;
 mod links;
@@ -111,6 +113,17 @@ static STOPPING: AtomicBool = AtomicBool::new(false);
 /// The waiting room's Restart button, pressed.
 static RESTART: supervise::Signal = supervise::Signal::new();
 
+/// The host's public port, held by this shell across host restarts (`front.rs`);
+/// unset when it could not be held, and the host holds its port itself as before.
+static FRONT: std::sync::OnceLock<std::sync::Arc<front::Front>> = std::sync::OnceLock::new();
+
+/// Set when the host is stopped to be started again at once (it asked, after
+/// its own update): the supervisor starts it again with no failure counted.
+static RESTART_HOST: AtomicBool = AtomicBool::new(false);
+
+/// The quit has been said in the app log once (`ExitRequested` and `Exit` both come).
+static QUIT_SAID: AtomicBool = AtomicBool::new(false);
+
 /// What the waiting room was last told, for when it is loaded again: the phase,
 /// the words, and the headline when a step of the start set it.
 static SAID: Mutex<Option<(&'static str, String, Option<&'static str>)>> = Mutex::new(None);
@@ -123,6 +136,7 @@ pub fn run() {
     // after an update or a restart brings its window forward on its own; see
     // `relaunch.rs` for why a relaunched copy came back behind everything.
     let relaunched = relaunch::take_mark();
+    applog::say(applog::Why::Launch, if relaunched { "relaunched by the copy before it" } else { "started" });
 
     let builder = tauri::Builder::default();
 
@@ -147,6 +161,20 @@ pub fn run() {
         .setup(move |app| {
             let plan = host::plan();
             let page_port = plan.page_port();
+
+            // The bundled host's public port, held here so a host restart does
+            // not close it under the agent sessions' doors (`front.rs`). Held
+            // before anything starts; when it cannot be (something already
+            // listens there: a host from before, another program), the host
+            // holds it itself, as it always did, and the log says so.
+            if let host::Plan::Bundled { port, .. } = &plan {
+                match front::Front::open(*port, &host::front_socket()) {
+                    Ok(held) => {
+                        let _ = FRONT.set(held);
+                    }
+                    Err(e) => applog::say(applog::Why::Front, &format!("port {port} could not be held by the app ({e}); the host holds it itself")),
+                }
+            }
 
             // A release build running the host it carries checks for a newer
             // release in the background and downloads it; the host's page shows
@@ -340,6 +368,9 @@ pub fn run() {
             // the next launch is the new version — after the reap, because the
             // host being stopped lives inside the bundle being replaced.
             if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+                if !relaunch::asked() && !QUIT_SAID.swap(true, Ordering::SeqCst) {
+                    applog::say(applog::Why::Quit, "the app is quitting");
+                }
                 STOPPING.store(true, Ordering::SeqCst);
                 reap();
                 // The Mac goes back to sleeping with its lid closed. See `lid.rs`.
@@ -436,7 +467,19 @@ fn run_bundled(handle: &tauri::AppHandle, binary: &std::path::Path, port: u16, p
     step(handle, steps::Step::Launching { checkout: None });
     forget_stale_restart();
 
-    let mut child = match host::start_sidecar(binary, port) {
+    // Behind the front: a private port for the host, which the front passes the public one on to.
+    let behind = match FRONT.get() {
+        Some(_) => match front::spare_port() {
+            Ok(listen) => Some(host::Behind { listen, records: host::front_socket() }),
+            Err(e) => {
+                say(handle, &format!("Could not find a free port for the host to listen on behind {page}: {e}"), Phase::Failed);
+                return None;
+            }
+        },
+        None => None,
+    };
+    let listen = behind.as_ref().map_or(port, |b| b.listen);
+    let mut child = match host::start_sidecar(binary, port, behind.as_ref()) {
         Ok(child) => child,
         Err(e) => {
             say(handle, &format!("Could not run the bundled host at {}: {e}", binary.display()), Phase::Failed);
@@ -449,16 +492,22 @@ fn run_bundled(handle: &tauri::AppHandle, binary: &std::path::Path, port: u16, p
     let said = match child.stdout.take() {
         Some(stdout) => {
             let heard_by = handle.clone();
-            ready::watch(stdout, port, move |sentence| step(&heard_by, steps::Step::Host(sentence)))
+            ready::watch(stdout, listen, move |sentence| step(&heard_by, steps::Step::Host(sentence)))
         }
         None => ready::silent(),
     };
     let up = wait_until_up(&mut child, said, Duration::from_secs(60), || {
         tick_step(handle);
-        host::healthy(port)
+        host::healthy_at(listen, port)
     });
     match up {
-        ready::Up::Yes => return Some(child),
+        ready::Up::Yes => {
+            // Held connections, and every new one, go to it now.
+            if let Some(front) = FRONT.get() {
+                front.up(listen);
+            }
+            return Some(child);
+        }
         ready::Up::Exited(status) => say(handle, &format!(
             "The bundled host stopped on its own ({status}) before answering on {page}. \
              The usual reason is port {port} already held by something that is not a Kehikot host — \
@@ -671,7 +720,9 @@ enum Brought {
 /// else's terminal is holding.
 fn bring_up(handle: &tauri::AppHandle, plan: &host::Plan, page: &str) -> Brought {
     let port = plan.page_port();
-    if host::listening(port) {
+    // The port is this shell's own (`front.rs`): nothing on it to adopt or wait out.
+    let held = FRONT.get().is_some() && matches!(plan, host::Plan::Bundled { .. });
+    if !held && host::listening(port) {
         if !host::owned_by_me(port) {
             say(handle, &format!(
                 "Something that is not yours is answering on {page}, so this window will not show it. \
@@ -733,9 +784,12 @@ impl supervise::Lifecycle for Shell<'_> {
     /// `GROUP` no longer this child's group is one we caused.
     fn wait(&mut self, child: &mut Self::Child) -> supervise::Ended {
         let group = child.id() as i32;
-        let _ = child.wait();
+        let status = child.wait();
         if GROUP.load(Ordering::SeqCst) == group {
+            applog::say(applog::Why::Crash, &format!("the host stopped on its own ({}); it is started again", status.map_or_else(|e| e.to_string(), |s| s.to_string())));
             supervise::Ended::Crashed
+        } else if RESTART_HOST.swap(false, Ordering::SeqCst) {
+            supervise::Ended::Restart
         } else {
             supervise::Ended::Stopped
         }
@@ -759,6 +813,7 @@ impl supervise::Lifecycle for Shell<'_> {
     }
 
     fn give_up(&mut self) {
+        applog::say(applog::Why::GaveUp, &format!("the host stopped {} times in a row; the person is asked", supervise::MAX_FAILURES));
         say(self.handle, &format!(
             "The host stopped on its own {} times in a row, so it is not being started again by itself. \
              Press Restart to try once more. If it keeps stopping, run Kehikot from a terminal to see why.",
@@ -807,7 +862,8 @@ fn quote(s: &str) -> String {
 /// its API, and every module the host itself started is stopped by the host on
 /// its own way out — a KILL first would skip both and leave exactly the ports
 /// this program exists to not leave behind.
-/// Restart the whole app when the host asks to.
+/// Restart the host when it asks to — only the host, unless a downloaded app
+/// update waits, and then the whole app (each said in the app log, `applog.rs`).
 ///
 /// The host's update modal writes `host::restart_file()` after pulling code its
 /// server needs to be restarted for. The host is stopped here, explicitly,
@@ -823,21 +879,34 @@ fn watch_for_restart(handle: tauri::AppHandle) {
     }
     // Woken by the kernel when the file appears, never on a timer: see
     // `filewatch.rs`.
-    std::thread::spawn(move || {
+    std::thread::spawn(move || loop {
         let file = host::restart_file();
         filewatch::until_exists(&file);
         let _ = std::fs::remove_file(&file);
+        // Only the host, unless a downloaded app update waits: then the whole
+        // app, so the copy that comes back is the new version. The app staying
+        // up keeps the public port held (`front.rs`), so agent sessions keep
+        // their doors through the host's restart.
+        if !update::has_pending(&handle) && GROUP.load(Ordering::SeqCst) != 0 {
+            applog::say(applog::Why::HostUpdate, "the host asked to be restarted; only the host restarts");
+            RESTART_HOST.store(true, Ordering::SeqCst);
+            reap();
+            continue;
+        }
+        applog::say(applog::Why::AppUpdate, "the host asked to be restarted and an app update waits; the app relaunches");
         STOPPING.store(true, Ordering::SeqCst);
         reap();
         lid::quit();
-        // A downloaded app update rides along, so the copy that comes back
-        // is the new version.
         update::install_pending(&handle);
         relaunch::relaunch(&handle);
     });
 }
 
 pub(crate) fn reap() {
+    // New connections are held from now, not passed to a host on its way out.
+    if let Some(front) = FRONT.get() {
+        front.down();
+    }
     let pgid = GROUP.swap(0, Ordering::SeqCst);
     if pgid == 0 {
         return;
