@@ -27,3 +27,7 @@ jobs:
 
       - name: Test
         run: bun test dev/release
+
+      # The note format and the version rule are the protocol's: the copies here are its tag's, byte for byte.
+      - name: The protocol's release rules, as tagged
+        run: bash dev/release/protocol/sync.sh --check

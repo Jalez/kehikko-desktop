@@ -7,10 +7,10 @@
 # kind. Rules: CLAUDE.md, "Release notes".
 #
 # The headline rule is the protocol's (`kehikot-check-release-notes`, Jalez/kehikko-protocol's
-# docs/release-notes.md), fetched alone at PROTOCOL_REF so it runs before any install. NOTES_CHECK=warn
-# says what it refuses without failing (the app's own notes, gathered from pull requests already checked
-# one by one); NOTES_CHECK=off skips it; NOTES_ALL=1 counts no changes (the app's notes). Not fetched:
-# a warning, never a failure.
+# docs/release-notes.md), copied into dev/release/protocol/ at its tag, so it runs with bun alone before any
+# install. NOTES_CHECK=warn says what it refuses without failing (the app's own notes, gathered from pull
+# requests already checked one by one); NOTES_CHECK=off skips it; NOTES_ALL=1 counts no changes (the app's
+# notes). Its warnings (a long headline, a feature filed as a fix) go to stderr either way. No bun: a warning.
 #
 #   dev/release/notes-gate.sh notes/0.1.89.md [0.1.89]
 set -euo pipefail
@@ -30,30 +30,24 @@ if printf '%s\n' "$body" | grep -Eiq '\b(TODO|TBD|FIXME|lorem ipsum|placeholder|
   exit 1
 fi
 if [ "${NOTES_CHECK:-on}" != off ]; then
-  ref="${PROTOCOL_REF:-v2.170.0}"
-  # NOTES_CHECKER_DIR: a checkout with bin/check-release-notes.ts in it, used instead of fetching (tests).
-  checker="${NOTES_CHECKER_DIR:-$(mktemp -d)}"
-  base="https://raw.githubusercontent.com/Jalez/kehikko-protocol/$ref"
-  fetched() {
-    [ -n "${NOTES_CHECKER_DIR:-}" ] && return 0
-    mkdir -p "$checker/bin" "$checker/src"
-    curl -fsSL "$base/bin/check-release-notes.ts" -o "$checker/bin/check-release-notes.ts" 2>/dev/null \
-      && curl -fsSL "$base/src/release-notes.ts" -o "$checker/src/release-notes.ts" 2>/dev/null
-  }
-  if command -v bun >/dev/null 2>&1 && fetched; then
+  # NOTES_CHECKER_DIR: another directory with bin/check-release-notes.ts in it (tests).
+  checker="${NOTES_CHECKER_DIR:-$(cd "$(dirname "$0")" && pwd)/protocol}"
+  if command -v bun >/dev/null 2>&1; then
     all=()
     [ -n "${NOTES_ALL:-}" ] && all=(--all)
-    if ! said="$(bun "$checker/bin/check-release-notes.ts" ${all[@]+"${all[@]}"} "$file")"; then
+    said="$(bun "$checker/bin/check-release-notes.ts" ${all[@]+"${all[@]}"} "$file")" && passed=1 || passed=
+    printf '%s\n' "$said" | grep '^::warning' >&2 || true
+    if [ -z "$passed" ]; then
       if [ "${NOTES_CHECK:-on}" = warn ]; then
         printf '%s\n' "$said" | grep '^::error' | sed 's/^::error/::warning/' >&2
       else
         # On stderr: every caller drops or captures stdout, and the runner reads annotations from both.
-        printf '%s\n' "$said" | grep '^::' >&2
+        printf '%s\n' "$said" | grep '^::error' >&2
         exit 1
       fi
     fi
   else
-    echo "::warning file=$file::The release-note check ($ref) could not be fetched or run; headlines were not checked." >&2
+    echo "::warning file=$file::No bun: the release-note check did not run; headlines were not checked." >&2
   fi
 fi
 printf '%s\n' "$body"

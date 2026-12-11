@@ -1,8 +1,9 @@
 /**
  * Check, on a module's (or the protocol's) pull request, that a version bump
  * matches the kind of change its notes declare. Kehikot follows semver; the
- * rule is `bump` in lib.ts (while 0.x: breaking → minor, otherwise patch; from
- * 1.0: breaking → major, feature → minor, fix → patch). Run in the
+ * rule is `bump` in lib.ts, the protocol's `bumpFor` (while 0.x: breaking or
+ * feature → minor, fix → patch; from 1.0: breaking → major, feature → minor,
+ * fix → patch). Run in the
  * repository's checkout by the `version-kind` action (module-ci.yml, the
  * protocol's ci.yml):
  *

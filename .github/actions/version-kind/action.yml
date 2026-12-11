@@ -2,8 +2,8 @@
 # declare (Kehikot follows semver). package.json at the latest vX.Y.Z tag passes
 # (not a release); a newer version needs its notes (or CHANGELOG entry) to start
 # with `Kind: breaking | feature | fix` and to be exactly the version that kind
-# asks for after the latest tag: while 0.x, breaking → minor and anything else →
-# patch; from 1.0, breaking → major, feature → minor, fix → patch. Logic:
+# asks for after the latest tag: while 0.x, breaking or feature → minor and fix →
+# patch; from 1.0, breaking → major, feature → minor, fix → patch (the protocol's bumpFor). Logic:
 # dev/release/check-bump.ts (tested in lib.test.ts). Used by module-ci.yml for
 # every module, and by the protocol's ci.yml.
 #

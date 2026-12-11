@@ -24,8 +24,8 @@ Nobody bumps the version, writes the notes file or tags by hand.
   The logic is `dev/release/` (`plan-app.ts`, `lib.ts`, tested by `lib.test.ts`).
 - The next version follows semver from the LARGEST kind among the collected
   PRs (`bump`, `nextVersion` in `lib.ts`): while the major is 0, a `breaking`
-  PR makes the next minor (0.1.140 → 0.2.0) and anything else the next patch
-  (→ 0.1.141); from 1.0, breaking → major, feature → minor, fix → patch. A note
+  or `feature` PR makes the next minor (0.7.100 → 0.8.0) and a fix the next
+  patch (→ 0.7.101); from 1.0, breaking → major, feature → minor, fix → patch. A note
   merged before kinds (no `Kind:` line) counts as `fix`. The notes are grouped
   `#### Breaking`, `#### New`, `#### Fixed` (inside the release's
   `### What's new`), empty groups left out.
@@ -150,8 +150,15 @@ release) — and the version is the one that kind asks for after the latest tag:
 
 | Latest | breaking | feature | fix |
 | --- | --- | --- | --- |
-| 0.x (0.1.9) | minor (0.2.0) | patch (0.1.10) | patch (0.1.10) |
+| 0.x (0.7.100) | minor (0.8.0) | minor (0.8.0) | patch (0.7.101) |
 | ≥ 1.0 (1.4.2) | major (2.0.0) | minor (1.5.0) | patch (1.4.3) |
+
+The rule is the protocol's `bumpFor` (Jalez/kehikko-protocol,
+`src/release-notes.ts`), copied byte for byte into `dev/release/protocol/` at the
+tag in its `REF` (`protocol/sync.sh`; `release-scripts.yml` fails a copy that
+differs). Change the rule in the protocol, then bump `REF` and sync — never here.
+A fix whose words say something new ("can now", "adds") draws a warning: a
+feature filed as a fix gets the wrong version and lands under "Fixed".
 
 - The app: the PR's `## Release note` starts `Kind: …`; the planner takes the
   largest (above).
