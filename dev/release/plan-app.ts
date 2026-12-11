@@ -11,8 +11,9 @@
  *
  * The version follows semver from the LARGEST kind among the notes (each PR's
  * `Kind:` line; a note merged before kinds counts as a fix): while 0.x, a
- * breaking change is the next minor and anything else the next patch; from
- * 1.0, breaking → major, feature → minor, fix → patch (`bump` in lib.ts).
+ * breaking change or a feature is the next minor and a fix the next patch; from
+ * 1.0, breaking → major, feature → minor, fix → patch (`bump` in lib.ts, the
+ * protocol's `bumpFor`).
  *
  * Writes `notes/<version>.md` into --notes-dir (default: a temp dir) when there
  * is something to release, prints a summary, and, under GitHub Actions, sets

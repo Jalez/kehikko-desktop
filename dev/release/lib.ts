@@ -6,17 +6,10 @@
  * GitHub and call these; `lib.test.ts` is what holds them.
  */
 
-export type Version = readonly [number, number, number]
+import { bumpFor, largestKind, parseVersion, SEMVER_RULE, type Version, versionText } from './protocol/src/release-notes.ts'
 
-const VERSION = /^v?(\d+)\.(\d+)\.(\d+)$/
-
-/** `1.2.3` or `v1.2.3`, nothing else (no pre-release, no build). */
-export function parseVersion(text: string): Version | null {
-  const m = VERSION.exec(text.trim())
-  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null
-}
-
-export const versionText = (v: Version) => `${v[0]}.${v[1]}.${v[2]}`
+/* Versions and the version rule are the protocol's (`protocol/`, copied from its tag by `protocol/sync.sh`). */
+export { parseVersion, SEMVER_RULE, type Version, versionText }
 
 export function compareVersions(a: Version, b: Version): number {
   return a[0] - b[0] || a[1] - b[1] || a[2] - b[2]
@@ -77,32 +70,17 @@ export type Change = 'breaking' | 'feature' | 'fix'
 /** A change, or `none`: nothing a person notices, nothing released. */
 export type Kind = Change | 'none'
 
-const CHANGES: readonly Change[] = ['fix', 'feature', 'breaking']
 export const KINDS: readonly Kind[] = ['breaking', 'feature', 'fix', 'none']
 
 /** The largest of the changes (`breaking` > `feature` > `fix`), or null for none. */
-export function largestChange(changes: readonly Change[]): Change | null {
-  let best = -1
-  for (const change of changes) best = Math.max(best, CHANGES.indexOf(change))
-  return best < 0 ? null : CHANGES[best]
-}
+export const largestChange: (changes: readonly Change[]) => Change | null = largestKind
 
 /**
- * The version a change asks for after `v`. Semver, with 0.x handled the common
- * way while the major is 0:
- *
- *   0.x:   breaking → minor (0.1.9 → 0.2.0); feature and fix → patch
- *   ≥ 1.0: breaking → major; feature → minor; fix → patch
+ * The version a change asks for after `v`: the protocol's `bumpFor`, semver —
+ * while 0.x breaking or feature → minor (0.7.100 → 0.8.0), fix → patch; from
+ * 1.0 breaking → major, feature → minor, fix → patch (`SEMVER_RULE`).
  */
-export function bump(v: Version, change: Change): Version {
-  if (v[0] === 0) return change === 'breaking' ? [0, v[1] + 1, 0] : [0, v[1], v[2] + 1]
-  if (change === 'breaking') return [v[0] + 1, 0, 0]
-  if (change === 'feature') return [v[0], v[1] + 1, 0]
-  return [v[0], v[1], v[2] + 1]
-}
-
-/** The rule above, in words, for error messages. */
-export const SEMVER_RULE = 'while 0.x: breaking → minor, feature or fix → patch; from 1.0: breaking → major, feature → minor, fix → patch'
+export const bump: (v: Version, change: Change) => Version = bumpFor
 
 const MARKS = /[`"'*_]/g
 const KIND_LINE = /^[`"'*_]*kind[`"'*_]*\s*:/i
