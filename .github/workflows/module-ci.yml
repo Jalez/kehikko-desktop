@@ -237,3 +237,26 @@ jobs:
           else
             echo "No build script; skipped."
           fi
+
+  # One check with the same name in every module repository, whatever runners
+  # it asks for: `ci / result`. A repository's ruleset requires this one name,
+  # so a pull request cannot merge before every runner above has passed (the
+  # release-notes gate included). Without it a pull request merged before its
+  # checks ran, and the release refused its notes after the merge
+  # (kehikko-claude#178, v1.66.2 never shipped).
+  result:
+    name: result
+    if: always()
+    needs: ci
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every runner passed
+        env:
+          RESULT: ${{ needs.ci.result }}
+        run: |
+          if [ "$RESULT" = success ]; then
+            echo "Every runner passed."
+          else
+            echo "::error::A runner did not pass ($RESULT)."
+            exit 1
+          fi
