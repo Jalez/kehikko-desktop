@@ -495,7 +495,7 @@ mod tests {
         front.down();
         let _ = host.kill();
         let _ = host.wait();
-        let held = std::thread::spawn(move || health());
+        let held = std::thread::spawn(health);
         std::thread::sleep(Duration::from_secs(2));
         host = start(spare_port().unwrap());
         let answered = held.join().unwrap();
