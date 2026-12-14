@@ -350,6 +350,12 @@ pub const RESTART_VAR: &str = "KEHIKKO_RESTART_FILE";
 /// The private port a host behind the shell's front listens on (`front.rs`).
 /// Plumbing between this shell and the host, so a `KEHIKKO_` name.
 pub const LISTEN_PORT_VAR: &str = "KEHIKKO_LISTEN_PORT";
+
+/// Told to every host this shell starts: the window opens its page with the
+/// launch code (`launch.rs`), so the host may hold its page to the session the
+/// code gives (Jalez/kehikko#603, `launchRule`). A host this shell did not
+/// start is not told, and keeps its page open as before.
+pub const SHELL_LAUNCH_VAR: &str = "KEHIKKO_SHELL_LAUNCH";
 /// The shell's socket that says which caller is behind each connection it
 /// passes on (`front.rs`, `server/base/front.ts` in the host).
 pub const FRONT_RECORDS_VAR: &str = "KEHIKKO_FRONT_RECORDS";
@@ -626,6 +632,7 @@ pub fn start(dir: &Path, script: &Path, api_port: u16) -> std::io::Result<Child>
         .env(ORIGIN_VAR, origin_value(api_port + 1))
         .env(RESTART_VAR, restart_file())
         .env(APP_VERSION_VAR, env!("CARGO_PKG_VERSION"))
+        .env(SHELL_LAUNCH_VAR, "1")
         .envs(crate::network::for_host())
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
@@ -658,6 +665,7 @@ pub fn start_sidecar(binary: &Path, port: u16, behind: Option<&Behind>) -> std::
         .env(ORIGIN_VAR, origin_value(port))
         .env(RESTART_VAR, restart_file())
         .env(APP_VERSION_VAR, env!("CARGO_PKG_VERSION"))
+        .env(SHELL_LAUNCH_VAR, "1")
         .envs(crate::network::for_host())
         .stdin(Stdio::null())
         // Read by `ready::watch`, which passes every line on to our stdout and
