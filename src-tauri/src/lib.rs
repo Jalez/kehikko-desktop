@@ -36,6 +36,7 @@ mod capture;
 mod filewatch;
 mod front;
 mod host;
+mod launch;
 mod lid;
 mod links;
 #[cfg(target_os = "macos")]
@@ -337,7 +338,7 @@ pub fn run() {
                         // Not ours to watch or to stop. See `bring_up`.
                         Brought::Adopted => return,
                         Brought::Ours(child) => {
-                            go(&handle, &page);
+                            go(&handle, &plan, &page);
                             watch_for_restart(handle.clone());
                             let mut life = Shell { handle: &handle, plan: &plan, page: &page };
                             if supervise::run(&mut life, child) == supervise::Outcome::Stopped {
@@ -582,7 +583,15 @@ fn wait_until_up(
 /// The drawing waits instead — it only appears once the wait has passed 300 ms
 /// (`--wait` in `dist/index.html`), so a fast start shows no half-drawn cube
 /// to cut off.
-fn go(handle: &tauri::AppHandle, page: &str) {
+///
+/// Opened with the host's launch code (`launch.rs`), read afresh from the
+/// host's secret file each time — the host keeps one per port, but replaces a
+/// file it cannot trust and a person may delete it to rotate it — so the page
+/// is given its session; the host then sends the window on to `page` without
+/// the code.
+fn go(handle: &tauri::AppHandle, plan: &host::Plan, page: &str) {
+    let opened = launch::address(plan.api_port(), page);
+    let page = opened.as_str();
     step(handle, steps::Step::OpeningPage);
     // Only for the waiting room's own document to have committed (see
     // `ready::Latch`), which is milliseconds after the window is built.
@@ -754,7 +763,7 @@ fn bring_up(handle: &tauri::AppHandle, plan: &host::Plan, page: &str) -> Brought
             if matches!(plan, host::Plan::Bundled { .. }) {
                 host::remember_port(port);
             }
-            go(handle, page);
+            go(handle, plan, page);
             return Brought::Adopted;
         }
     }
@@ -809,7 +818,7 @@ impl supervise::Lifecycle for Shell<'_> {
     }
 
     fn up_again(&mut self) {
-        go(self.handle, self.page);
+        go(self.handle, self.plan, self.page);
     }
 
     fn give_up(&mut self) {
