@@ -599,6 +599,10 @@ nothing.
   to use. No module repository needs a change for this; they call
   `module-ci.yml@main`. The release workflow also runs `bun run build` (when the
   module has the script) after the tests and before it tags or publishes.
+  Its last job, `ci / result`, passes only when every runner passed, and
+  has that one name in every module repository; the repository's ruleset
+  requires it, so a pull request whose notes the release would refuse cannot
+  merge.
 - **The protocol.** The same action in its `ci.yml`, with
   `changelog: CHANGELOG.md`: the `Kind:` line is the first line of the
   `## X.Y.Z` entry.
