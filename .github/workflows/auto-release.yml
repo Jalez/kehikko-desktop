@@ -2,7 +2,7 @@
 # notices. Nobody bumps, writes notes or tags by hand. See CLAUDE.md, "Releases
 # are automatic".
 #
-# Every hour, from main: compare Jalez/kehikko's main with the commit the latest
+# Four times an hour (and on every host push, started from Jalez/kehikko), from main: compare Jalez/kehikko's main with the commit the latest
 # release was built from ("Built from Jalez/kehikko@…"), and this repository's
 # main with the latest release's tag; collect the "## Release note" lines of the
 # pull requests merged in between (skipping `none`); check them with the
@@ -27,8 +27,14 @@
 name: auto-release
 
 on:
+  # Four times an hour, off the hour. GitHub drops scheduled runs under load:
+  # the hourly one fired 3 times in ~24 h on 13-14 Dec and nothing released
+  # after v0.13.1. A run with nothing new to release only plans and stops. The
+  # host starts a run on every push to its main (start-app-release.yml, with a
+  # token) and opens "The app is behind main" when merges wait over an hour,
+  # so the schedule is the backstop, not the way.
   schedule:
-    - cron: "23 * * * *"
+    - cron: "8,23,38,53 * * * *"
   workflow_dispatch:
     inputs:
       mode:
