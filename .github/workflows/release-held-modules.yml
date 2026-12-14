@@ -9,8 +9,10 @@
 #
 # Dispatching a workflow in another repository needs MODULE_RELEASE_TOKEN: a
 # fine-grained token with Actions: write (and Contents: read) on the
-# Jalez/kehikko-* repositories. Without it the run only says which modules
-# would go (a dry run) and stays green.
+# Jalez/kehikko-* repositories. Without it nothing can be started, and that is
+# never silent: one issue, "N module releases held: MODULE_RELEASE_TOKEN
+# missing" (label `release-held`), lists the modules ready to go and is updated
+# each run; it closes once a token released them.
 name: release-held-modules
 
 on:
@@ -23,6 +25,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 concurrency:
   group: release-held-modules
@@ -46,7 +49,8 @@ jobs:
       - name: Release what was held
         env:
           GH_TOKEN: ${{ secrets.MODULE_RELEASE_TOKEN || github.token }}
+          ISSUE_TOKEN: ${{ github.token }}
           DRY: ${{ secrets.MODULE_RELEASE_TOKEN == '' && '--dry-run' || '' }}
         run: |
-          if [ -n "$DRY" ]; then echo "::notice::MODULE_RELEASE_TOKEN is not set: saying which modules would be released, starting none."; fi
-          bun dev/release/release-held.ts $DRY
+          if [ -n "$DRY" ]; then echo "::notice::MODULE_RELEASE_TOKEN is not set: saying which modules would be released, starting none, in the release-held issue."; fi
+          bun dev/release/release-held.ts ${DRY:+"$DRY"}

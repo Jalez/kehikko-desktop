@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 
-import { type ModuleState, pending } from './release-held'
+import { heldIssue, type ModuleState, pending } from './release-held'
 
 const held = (over: Partial<ModuleState> = {}): ModuleState => ({
   repo: 'Jalez/kehikko-claude',
@@ -39,5 +39,22 @@ describe('a held release goes out once the app speaks its protocol', () => {
     expect(pending(held({ version: null }), '2.178.0').go).toBe(false)
     expect(pending(held({ pin: null }), '2.178.0').go).toBe(false)
     expect(pending(held({ lastRun: null }), '2.178.0').go).toBe(false)
+  })
+})
+
+describe('a release held for a missing token is never silent', () => {
+  const ready = [{ repo: 'Jalez/kehikko-claude', go: true, why: '0.30.0 was held' }, { repo: 'Jalez/kehikko-vibe', go: true, why: '0.9.0 was held' }]
+
+  test('no token and modules ready: one issue, counting them', () => {
+    const said = heldIssue(ready, true, false)
+    expect(said).toMatchObject({ kind: 'open', title: '2 module releases held: MODULE_RELEASE_TOKEN missing' })
+    if (said.kind === 'open') expect(said.body).toContain('- Jalez/kehikko-claude: 0.30.0 was held')
+    expect(heldIssue(ready.slice(0, 1), true, true)).toMatchObject({ kind: 'update', title: '1 module release held: MODULE_RELEASE_TOKEN missing' })
+  })
+
+  test('released with a token, or nothing ready: closed; nothing open: nothing', () => {
+    expect(heldIssue(ready, false, true)).toEqual({ kind: 'close' })
+    expect(heldIssue([], true, true)).toEqual({ kind: 'close' })
+    expect(heldIssue([], true, false)).toEqual({ kind: 'nothing' })
   })
 })

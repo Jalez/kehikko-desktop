@@ -53,6 +53,34 @@ export function pending(m: ModuleState, appProtocolVersion: string): Verdict {
   return { repo: m.repo, go: true, why: `${m.version} (protocol ${m.pin}) was held; the app now speaks ${appProtocolVersion}` }
 }
 
+export const HELD_TITLE = (n: number) => `${n} module release${n === 1 ? '' : 's'} held: MODULE_RELEASE_TOKEN missing`
+
+/**
+ * What the one "held" issue should do. A module that could be released now but is not, because there is no
+ * token to start it, is never silent: one issue says so and lists them. It closes once a token released them
+ * (or nothing waits); a module still waiting for the app is not counted, since it is not held by the token.
+ */
+export function heldIssue(ready: Verdict[], dry: boolean, open: boolean): { kind: 'open' | 'update'; title: string; body: string } | { kind: 'close' } | { kind: 'nothing' } {
+  if (dry && ready.length) {
+    const body = [
+      `These modules are ready to release: the app now speaks the protocol they pin, and each one's release was held for it. Nothing can start their releases, because \`MODULE_RELEASE_TOKEN\` is not set in Jalez/kehikko-desktop's secrets.`,
+      '',
+      ...ready.map((v) => `- ${v.repo}: ${v.why}`),
+      '',
+      'Fix: create a fine-grained token with Actions: write and Contents: read on the Jalez/kehikko-* repositories, and set it as MODULE_RELEASE_TOKEN here (and in Jalez/kehikko, where it also starts the app release). The next run of release-held-modules releases them and closes this. To release one now by hand: `gh workflow run release.yml -R <repo> --ref main`.',
+    ].join('\n')
+    return { kind: open ? 'update' : 'open', title: HELD_TITLE(ready.length), body }
+  }
+  if (open && !ready.length) return { kind: 'close' }
+  if (open && !dry) return { kind: 'close' }
+  return { kind: 'nothing' }
+}
+
+function ghCli(args: string[]): { ok: boolean; out: string } {
+  const run = Bun.spawnSync(['gh', ...args], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, GH_TOKEN: process.env.ISSUE_TOKEN ?? process.env.GH_TOKEN } })
+  return { ok: run.exitCode === 0, out: `${run.stdout}${run.stderr}`.trim() }
+}
+
 async function readModule(repo: string, get: Get): Promise<ModuleState | null> {
   let head: string
   try {
@@ -95,6 +123,7 @@ if (import.meta.main) {
     .map((r) => r.full_name)
     .sort()
   let failed = 0
+  const ready: Verdict[] = []
   for (const repo of repos) {
     const state = await readModule(repo, get)
     if (!state) continue
@@ -103,8 +132,9 @@ if (import.meta.main) {
       if (state.version && !verdict.why.includes('already tagged')) console.log(`${repo}: ${verdict.why}`)
       continue
     }
+    ready.push(verdict)
     if (dry) {
-      console.log(`${repo}: would release — ${verdict.why}`)
+      console.log(`::warning::${repo}: held, ready to release, but there is no token to start it — ${verdict.why}`)
       continue
     }
     const response = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/release.yml/dispatches`, {
@@ -117,6 +147,22 @@ if (import.meta.main) {
       failed++
       console.log(`::error::${repo}: could not start its release (${response.status}): ${verdict.why}`)
     }
+  }
+  // One issue for releases held by a missing token: opened, updated or closed (heldIssue).
+  const here = process.env.GITHUB_REPOSITORY ?? 'Jalez/kehikko-desktop'
+  const listed = ghCli(['issue', 'list', '--repo', here, '--state', 'open', '--label', 'release-held', '--json', 'number', '--jq', '.[0].number // empty'])
+  const number = listed.ok ? listed.out : ''
+  const issue = heldIssue(dry ? ready : [], dry, Boolean(number))
+  if (issue.kind === 'open') {
+    ghCli(['label', 'create', 'release-held', '--repo', here, '--color', 'd93f0b', '--description', 'module releases held for a missing token', '--force'])
+    const made = ghCli(['issue', 'create', '--repo', here, '--title', issue.title, '--label', 'release-held', '--body', issue.body])
+    console.log(made.ok ? `::error::${issue.title}: ${made.out}` : `::warning::could not open the held issue: ${made.out}`)
+  } else if (issue.kind === 'update') {
+    ghCli(['issue', 'edit', number, '--repo', here, '--title', issue.title, '--body', issue.body])
+    ghCli(['issue', 'comment', number, '--repo', here, '--body', `Still held at ${new Date().toISOString()}: ${ready.map((v) => v.repo).join(', ')}.`])
+    console.log(`::error::${issue.title} (#${number})`)
+  } else if (issue.kind === 'close') {
+    ghCli(['issue', 'close', number, '--repo', here, '--comment', 'Nothing is held for a missing token any more.'])
   }
   process.exit(failed ? 1 : 0)
 }
