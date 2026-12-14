@@ -131,6 +131,9 @@ jobs:
         env:
           TAG: ${{ steps.version.outputs.tag }}
           INPUT_NOTES: ${{ inputs.notes }}
+          # Any number of changes; a headline the rule would refuse only warns here (a rebuild reads old notes).
+          NOTES_ALL: '1'
+          NOTES_CHECK: warn
         run: |
           version="${TAG#v}"
           file="notes/${version}.md"

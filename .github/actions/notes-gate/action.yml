@@ -6,7 +6,7 @@
 #
 # Needs the repository checked out.
 name: Release notes say what changed
-description: Fail when notes/<version>.md is missing, has no bullets, or holds placeholder or generic text.
+description: Fail when notes/<version>.md is missing, has no bullets, holds placeholder or generic text, or a change is not a headline of a few words under its kind.
 
 inputs:
   version:
@@ -27,6 +27,12 @@ outputs:
 runs:
   using: composite
   steps:
+    # The headline check (the protocol's kehikot-check-release-notes) runs with bun, before the
+    # module's own setup has installed it.
+    - uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: 1.4.4
+
     - id: gate
       shell: bash
       env:

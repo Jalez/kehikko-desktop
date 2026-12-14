@@ -138,6 +138,12 @@ pub fn relaunch(app: &AppHandle) -> ! {
 }
 
 /// From `RunEvent::Exit`: start the new copy if this exit is a relaunch.
+/// Whether this exit is a relaunch (`relaunch` was called): the app log says
+/// so instead of calling it a quit.
+pub fn asked() -> bool {
+    ON_EXIT.load(Ordering::SeqCst)
+}
+
 pub fn start_if_asked(app: &AppHandle) {
     if !ON_EXIT.swap(false, Ordering::SeqCst) {
         return;

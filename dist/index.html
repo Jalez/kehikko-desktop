@@ -221,8 +221,8 @@
 
       <!-- Said to a screen reader as it changes: the status is the whole page. -->
       <div class="words" role="status" aria-live="polite">
-        <h1 id="headline">Starting the host…</h1>
-        <p id="detail">Looking for the workbench on 127.0.0.1:4181.</p>
+        <h1 id="headline">Starting Kehikot</h1>
+        <p id="detail"></p>
       </div>
 
       <!--
@@ -238,11 +238,12 @@
     <script>
       // Called from Rust with `eval`. Text only — a path is set with
       // textContent, never innerHTML, so a folder with a bracket in its name is
-      // a folder and not markup.
-      window.kehikkoStatus = function (phase, message) {
+      // a folder and not markup. While starting, the headline is the step the
+      // start is on (`steps.rs`), and `message` what it waits for.
+      window.kehikkoStatus = function (phase, message, headline) {
         document.body.dataset.phase = phase;
-        document.getElementById('headline').textContent = {
-          starting: 'Starting the host…',
+        document.getElementById('headline').textContent = headline || {
+          starting: 'Starting Kehikot',
           adopted: 'A host was already running',
           failed: 'The workbench did not start',
         }[phase] || 'Kehikot';

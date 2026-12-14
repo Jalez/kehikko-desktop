@@ -20,7 +20,7 @@ const out = i >= 0 ? process.argv[i + 1] : undefined
 const note = parsePrNote(process.env.BODY)
 
 if (note.kind === 'missing') {
-  console.log('::error::The description has no "## Release note" section, or it is empty. Start it with its kind (`Kind: breaking`, `Kind: feature`, `Kind: fix` or `Kind: none`), then one line on what a person using Kehikot notices (**Short bold lead.** One plain sentence.).')
+  console.log('::error::The description has no "## Release note" section, or it is empty. Start it with its kind (`Kind: breaking`, `Kind: feature`, `Kind: fix` or `Kind: none`), then one line on what a person using Kehikot notices (**Headline of 2-4 words.** One plain sentence.).')
   process.exit(1)
 }
 if (note.kind === 'invalid') {
@@ -33,5 +33,6 @@ if (!note.declared) {
   process.exit(1)
 }
 const text = note.kind === 'none' ? '' : note.lines.map((line) => `- ${line}`).join('\n') + '\n'
-if (out) writeFileSync(out, text)
+/* The file the gate checks says its kind, which the headline check holds each change to (notes-gate.sh). */
+if (out) writeFileSync(out, note.kind === 'none' ? '' : `Kind: ${note.change}\n\n${text}`)
 console.log(note.kind === 'none' ? 'Release note: Kind: none (this change is not mentioned on the release page, and releases nothing by itself).' : `Release note (Kind: ${note.change}):\n${text.trimEnd()}`)

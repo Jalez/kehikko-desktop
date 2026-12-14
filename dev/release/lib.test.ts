@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -159,7 +159,7 @@ describe('collecting the notes of a release', () => {
     const gate = async (text: string) => {
       const file = join(dir, '0.1.89.md')
       writeFileSync(file, text)
-      const child = Bun.spawn(['bash', join(HERE, 'notes-gate.sh'), file], { stdout: 'pipe' })
+      const child = Bun.spawn(['bash', join(HERE, 'notes-gate.sh'), file], { stdout: 'pipe', env: { ...process.env, NOTES_CHECK: 'off' } })
       return { code: await child.exited, out: await new Response(child.stdout).text() }
     }
     const good = await gate(renderNotes(collectNotes([pr(1, 'a', '## Release note\n**Faster start.** The canvas opens sooner.')])))
@@ -167,6 +167,26 @@ describe('collecting the notes of a release', () => {
     expect(await gate('Kind: feature\n\n- **A thing.** It works now.\n')).toEqual({ code: 0, out: '\n- **A thing.** It works now.\n' })
     expect((await gate('- TODO write this\n')).code).toBe(1)
     expect((await gate('Nothing as a bullet.\n')).code).toBe(1)
+  })
+
+  test("the protocol's headline check refuses at the line, or only warns, or counts nothing for the app", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'notes-gate-'))
+    /* A stand-in for the protocol's checker: refuses every file, and says which flags it was given. */
+    mkdirSync(join(dir, 'checker', 'bin'), { recursive: true })
+    writeFileSync(join(dir, 'checker', 'bin', 'check-release-notes.ts'), "console.log(`::error file=x,line=3::too long ${process.argv.slice(2, -1).join(' ')}`); process.exit(1)\n")
+    const file = join(dir, '0.1.89.md')
+    writeFileSync(file, 'Kind: fix\n\n- **A headline far too long to read at a glance.** Detail.\n')
+    const gate = async (env: Record<string, string>) => {
+      const child = Bun.spawn(['bash', join(HERE, 'notes-gate.sh'), file], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, NOTES_CHECKER_DIR: join(dir, 'checker'), ...env } })
+      return { code: await child.exited, out: await new Response(child.stdout).text(), err: await new Response(child.stderr).text() }
+    }
+    const refused = await gate({})
+    expect(refused).toMatchObject({ code: 1, out: '' })
+    expect(refused.err).toContain('::error file=x,line=3::too long')
+    const warned = await gate({ NOTES_CHECK: 'warn', NOTES_ALL: '1' })
+    expect(warned.code).toBe(0)
+    expect(warned.err).toContain('::warning file=x,line=3::too long --all')
+    expect(warned.out).toContain('**A headline far too long')
   })
 })
 
@@ -199,10 +219,10 @@ describe('where the next app release starts', () => {
 })
 
 describe('semver: the version a kind asks for', () => {
-  test('while 0.x: breaking is the next minor, anything else the next patch', () => {
-    expect(bump([0, 1, 140], 'breaking')).toEqual([0, 2, 0])
-    expect(bump([0, 1, 140], 'feature')).toEqual([0, 1, 141])
-    expect(bump([0, 1, 140], 'fix')).toEqual([0, 1, 141])
+  test('while 0.x: breaking or feature is the next minor, a fix the next patch', () => {
+    expect(bump([0, 7, 100], 'breaking')).toEqual([0, 8, 0])
+    expect(bump([0, 7, 100], 'feature')).toEqual([0, 8, 0])
+    expect(bump([0, 7, 100], 'fix')).toEqual([0, 7, 101])
   })
 
   test('from 1.0: breaking is major, feature minor, fix patch', () => {
@@ -220,7 +240,8 @@ describe('semver: the version a kind asks for', () => {
   test('the next app version from what was collected; older notes without a kind count as fixes', () => {
     const notes = (...bodies: string[]) => collectNotes(bodies.map((body, i) => pr(i + 1, `c${i}`, `## Release note\n${body}`)))
     expect(nextVersion([0, 1, 140], notes('**A.** B.', 'Kind: fix\n**C.** D.'))).toEqual([0, 1, 141])
-    expect(nextVersion([0, 1, 140], notes('Kind: feature\n**A.** B.'))).toEqual([0, 1, 141])
+    /* The next app release with a feature in it: 0.7.100 → 0.8.0. */
+    expect(nextVersion([0, 7, 100], notes('Kind: fix\n**A.** B.', 'Kind: feature\n**C.** D.'))).toEqual([0, 8, 0])
     expect(nextVersion([0, 1, 140], notes('Kind: fix\n**A.** B.', 'Kind: breaking\n**C.** D.'))).toEqual([0, 2, 0])
     expect(nextVersion([1, 2, 3], notes('Kind: fix\n**A.** B.', 'Kind: feature\n**C.** D.'))).toEqual([1, 3, 0])
     expect(nextVersion([0, 1, 140], notes('Kind: none'))).toBeNull()
@@ -260,12 +281,12 @@ describe('a module\'s (or the protocol\'s) version against its kind', () => {
     expect(check('1.21.0', notes('feature')).ok).toBe(false)
   })
 
-  test('the 0.x rule: breaking is a minor, feature and fix a patch', () => {
+  test('the 0.x rule: breaking or feature is a minor, a fix a patch', () => {
     const zero = ['v0.5.0']
     expect(check('0.6.0', notes('breaking'), zero).ok).toBe(true)
-    expect(check('0.5.1', notes('feature'), zero).ok).toBe(true)
+    expect(check('0.6.0', notes('feature'), zero).ok).toBe(true)
     expect(check('0.5.1', notes('fix'), zero).ok).toBe(true)
-    expect(check('0.6.0', notes('feature'), zero).ok).toBe(false)
+    expect(check('0.5.1', notes('feature'), zero).reason).toContain('the version is 0.6.0, not 0.5.1')
     expect(check('0.5.1', notes('breaking'), zero).ok).toBe(false)
     expect(check('1.0.0', notes('breaking'), zero).ok).toBe(false)
   })
