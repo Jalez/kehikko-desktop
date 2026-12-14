@@ -1,0 +1,52 @@
+# Release the modules whose release was HELD because they pinned a protocol
+# newer than the newest app release (module-release.yml, protocol-order.ts
+# --mode hold). Runs when an app release finishes, every hour as a backstop, and
+# by hand. For each Jalez/kehikko-* module whose main is a version ahead of its
+# tags, whose pin the newest app now speaks, and whose last release run on main
+# was green (held), it starts that module's release.yml again on main
+# (dev/release/release-held.ts). A module still ahead of the app keeps waiting;
+# one that is red for another reason is left alone.
+#
+# Dispatching a workflow in another repository needs MODULE_RELEASE_TOKEN: a
+# fine-grained token with Actions: write (and Contents: read) on the
+# Jalez/kehikko-* repositories. Without it the run only says which modules
+# would go (a dry run) and stays green.
+name: release-held-modules
+
+on:
+  workflow_run:
+    workflows: [auto-release, release]
+    types: [completed]
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-held-modules
+  cancel-in-progress: false
+
+jobs:
+  release-held:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: dev/release
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Release what was held
+        env:
+          GH_TOKEN: ${{ secrets.MODULE_RELEASE_TOKEN || github.token }}
+          DRY: ${{ secrets.MODULE_RELEASE_TOKEN == '' && '--dry-run' || '' }}
+        run: |
+          if [ -n "$DRY" ]; then echo "::notice::MODULE_RELEASE_TOKEN is not set: saying which modules would be released, starting none."; fi
+          bun dev/release/release-held.ts $DRY

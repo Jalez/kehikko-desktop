@@ -1,0 +1,43 @@
+import { describe, expect, test } from 'bun:test'
+
+import { type ModuleState, pending } from './release-held'
+
+const held = (over: Partial<ModuleState> = {}): ModuleState => ({
+  repo: 'Jalez/kehikko-claude',
+  version: '0.30.0',
+  tags: ['v0.29.0', 'v0.28.1'],
+  pin: '2.178.0',
+  lastRun: { sha: 'abc', conclusion: 'success' },
+  head: 'abc',
+  ...over,
+})
+
+describe('a held release goes out once the app speaks its protocol', () => {
+  test('held, and the app caught up: released', () => {
+    expect(pending(held(), '2.178.0')).toMatchObject({ go: true })
+    expect(pending(held(), '2.180.1')).toMatchObject({ go: true })
+  })
+
+  test('the app still behind: it keeps waiting, and says for what', () => {
+    expect(pending(held(), '2.176.1')).toEqual({ repo: 'Jalez/kehikko-claude', go: false, why: 'still waits: needs protocol 2.178.0, the app speaks 2.176.1' })
+  })
+
+  test('already tagged: nothing to do', () => {
+    expect(pending(held({ tags: ['v0.30.0'] }), '2.178.0')).toMatchObject({ go: false, why: '0.30.0 is already tagged (v0.30.0)' })
+  })
+
+  test('a red last run is not held: never re-run into red again', () => {
+    expect(pending(held({ lastRun: { sha: 'abc', conclusion: 'failure' } }), '2.178.0')).toMatchObject({ go: false })
+    expect(pending(held({ lastRun: { sha: 'abc', conclusion: null } }), '2.178.0')).toMatchObject({ go: false })
+  })
+
+  test('main moved on: that push has its own release run', () => {
+    expect(pending(held({ head: 'def' }), '2.178.0')).toMatchObject({ go: false })
+  })
+
+  test('unreadable version or pin, or no run: left alone', () => {
+    expect(pending(held({ version: null }), '2.178.0').go).toBe(false)
+    expect(pending(held({ pin: null }), '2.178.0').go).toBe(false)
+    expect(pending(held({ lastRun: null }), '2.178.0').go).toBe(false)
+  })
+})

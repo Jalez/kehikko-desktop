@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 
-import { appProtocol, decide, githubGet, type Get, parsePin, readPin } from './protocol-order'
+import { appProtocol, decide, githubGet, type Get, parsePin, readPin, say } from './protocol-order'
 
 const SHA = 'ff00642e5ce5fcff8e95d187f596440b565111e0'
 const HOST_PKG = (pin: string) => JSON.stringify({ dependencies: { 'kehikot-module-protocol': pin } })
@@ -102,5 +102,42 @@ describe('rate limits', () => {
     const missing = githubGet(undefined, { fetch: (async () => (calls++, reply(404))) as unknown as typeof fetch, sleep: async () => {} })
     await expect(missing('repos/x')).rejects.toThrow('404')
     expect(calls).toBe(1)
+  })
+})
+
+describe('what each mode says', () => {
+  const ahead = () => run(module(TAG_PIN('2.80.0')), github(TAG_PIN('2.79.0')))
+
+  test('hold: a module ahead of the app is held, green, and says what it waits for', async () => {
+    const said = say(await ahead(), 'hold')
+    expect(said.exit).toBe(0)
+    expect(said.outputs).toEqual(['held=true', 'needs=2.80.0'])
+    expect(said.lines[0]).toStartWith('::notice file=package.json::Held: this release waits for a Kehikot app that speaks protocol 2.80.0 (the newest, v0.3.0, speaks 2.79.0).')
+    expect(said.summary[0]).toBe('### Release held')
+  })
+
+  test('warn: the pull request is told the release will wait, and never fails', async () => {
+    const said = say(await ahead(), 'warn')
+    expect(said.exit).toBe(0)
+    expect(said.outputs).toEqual(['held=false'])
+    expect(said.lines[0]).toBe('::warning file=package.json::Will release after a Kehikot app that speaks protocol 2.80.0 is out (the newest, v0.3.0, speaks 2.79.0). Merging is fine: the release waits for that app and goes out by itself.')
+  })
+
+  test('refuse: still fails, for a tag pushed by hand', async () => {
+    const said = say(await ahead(), 'refuse')
+    expect(said.exit).toBe(1)
+    expect(said.lines[0]).toStartWith('::error file=package.json::This module needs protocol 2.80.0')
+  })
+
+  test('within the app: nothing held in any mode', async () => {
+    for (const mode of ['hold', 'warn', 'refuse'] as const) {
+      const said = say(await run(module(TAG_PIN('2.79.0')), github(TAG_PIN('2.79.0'))), mode)
+      expect(said).toMatchObject({ exit: 0, outputs: ['held=false'], summary: [] })
+    }
+  })
+
+  test('unreadable: a warning and a pass, never held', async () => {
+    const said = say({ action: 'warn', message: 'Release order not checked: offline.' }, 'hold')
+    expect(said).toEqual({ lines: ['::warning::Release order not checked: offline.'], summary: [], outputs: ['held=false'], exit: 0 })
   })
 })

@@ -51,8 +51,11 @@
 #
 # Release order: before tagging, the pinned kehikot-module-protocol must not be
 # newer than the protocol of the newest published Kehikot app release
-# (.github/actions/protocol-order); the run is refused with what to do, and
-# re-running it after the app is released passes.
+# (.github/actions/protocol-order). A module ahead of the app is HELD, not
+# failed: nothing is tagged, the run stays green and its summary says which
+# protocol it waits for. release-held-modules.yml (in this repository) runs the
+# module's release again once an app that speaks it is out. A tag pushed by
+# hand is still refused (red) when it is ahead.
 #
 # A caller that still triggers on tags only keeps working: its runs skip `tag`.
 # A private repository of another owner cannot call this file; it keeps an
@@ -105,28 +108,33 @@ jobs:
       cancel-in-progress: false
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      held: ${{ steps.order.outputs.held }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      # Release order: refuse before anything is tagged or published while the
-      # module pins a protocol newer than the newest app release speaks. Release
-      # the app first, then re-run this workflow.
+      # Release order: while the module pins a protocol newer than the newest
+      # app release speaks, the release is HELD: nothing below runs, nothing is
+      # tagged, and the run stays green with a summary of what it waits for.
+      # release-held-modules.yml re-runs it once the app is out.
       - name: The app already speaks the module's protocol
+        id: order
         uses: Jalez/kehikko-desktop/.github/actions/protocol-order@main
         with:
-          mode: refuse
+          mode: hold
 
       # The notes, before the tag: a tag made for notes the release then
       # refuses points at the refused notes for good, and the fixed notes
       # merged after it are "already tagged", not a release (Work Item 0.1.7).
       - name: The release notes say what changed
+        if: steps.order.outputs.held != 'true'
         uses: Jalez/kehikko-desktop/.github/actions/notes-gate@main
         with:
           only-new: "true"
 
       - id: tag
+        if: steps.order.outputs.held != 'true'
         uses: Jalez/kehikko-desktop/.github/actions/tag-on-merge@main
 
   release:

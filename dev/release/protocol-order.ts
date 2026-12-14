@@ -6,8 +6,11 @@
  * app release catches up. The order is: protocol tag, host pinned to it, app
  * released, THEN modules.
  *
- *   bun protocol-order.ts --mode refuse   # module-release.yml: exit 1 on a pin ahead of the app
- *   bun protocol-order.ts --mode warn     # module-ci.yml: print a warning, never fail
+ *   bun protocol-order.ts --mode hold     # module-release.yml: a pin ahead of the app HOLDS the release:
+ *                                         #   the run stays green, says what it waits for, and outputs
+ *                                         #   held=true; release-held-modules.yml re-runs it once the app ships
+ *   bun protocol-order.ts --mode refuse   # a tag pushed by hand: exit 1 on a pin ahead of the app
+ *   bun protocol-order.ts --mode warn     # module-ci.yml: say the release will wait, never fail
  *
  * Run in the module's checkout (reads package.json, and node_modules when
  * installed). GH_TOKEN reads GitHub. The pure parts (`parsePin`, `decide`,
@@ -18,7 +21,7 @@
  * Whatever cannot be read (offline, rate limited past the retries, a pin that is
  * a path or a range) is a warning and a pass, with the reason.
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { compareVersions, hostShaFromBody, parseVersion, type Version, versionText } from './lib'
@@ -128,7 +131,7 @@ export async function appProtocol(get: Get, desktopRepo = DESKTOP_REPO, hostRepo
   return { ok: true, app: { release: versionText(version), protocol: found.version } }
 }
 
-export type Decision = { action: 'pass' | 'warn' | 'refuse'; message: string }
+export type Decision = { action: 'pass' | 'warn' | 'refuse'; message: string; needs?: string; app?: App }
 
 /** Pin newer than the app → refuse; equal or older → pass; either unreadable → warn and pass. */
 export function decide(module: Read, app: AppRead): Decision {
@@ -140,6 +143,8 @@ export function decide(module: Read, app: AppRead): Decision {
     return {
       action: 'refuse',
       message: `This module needs protocol ${module.version}, but the newest Kehikot release (v${app.app.release}) has ${app.app.protocol}. Release the app first (host pinned to ${module.version}, app released), then re-run this workflow.`,
+      needs: module.version,
+      app: app.app,
     }
   }
   return { action: 'pass', message: `Protocol ${module.version} is within what the newest Kehikot release (v${app.app.release}) speaks (${app.app.protocol}).` }
@@ -170,22 +175,56 @@ export function githubGet(token: string | undefined, options: { fetch?: typeof f
   }
 }
 
+export type Mode = 'hold' | 'refuse' | 'warn'
+
+export interface Said {
+  /** Lines for the log (workflow commands included). */
+  lines: string[]
+  /** Lines for the run's summary page. */
+  summary: string[]
+  /** `key=value` lines for $GITHUB_OUTPUT. */
+  outputs: string[]
+  exit: 0 | 1
+}
+
+/**
+ * What a decision says in each mode. Only `refuse` ever fails. `hold` is the
+ * release's: a module ahead of the app is not an error, it is early, so the run
+ * stays green and says what it waits for; `warn` is the pull request's, and says
+ * the same thing ahead of time so a merge does not surprise anyone.
+ */
+export function say(decision: Decision, mode: Mode): Said {
+  if (decision.action !== 'refuse') {
+    return { lines: [decision.action === 'warn' ? `::warning::${decision.message}` : decision.message], summary: [], outputs: ['held=false'], exit: 0 }
+  }
+  const needs = decision.needs ?? '?'
+  const app = decision.app
+  const has = app ? ` (the newest, v${app.release}, speaks ${app.protocol})` : ''
+  if (mode === 'refuse') return { lines: [`::error file=package.json::${decision.message}`], summary: [], outputs: ['held=false'], exit: 1 }
+  if (mode === 'warn') {
+    const line = `Will release after a Kehikot app that speaks protocol ${needs} is out${has}. Merging is fine: the release waits for that app and goes out by itself.`
+    return { lines: [`::warning file=package.json::${line}`], summary: [], outputs: ['held=false'], exit: 0 }
+  }
+  const line = `Held: this release waits for a Kehikot app that speaks protocol ${needs}${has}. Nothing was tagged. It is released by itself once that app is out (release-held-modules in Jalez/kehikko-desktop), or re-run this workflow then.`
+  return { lines: [`::notice file=package.json::${line}`], summary: [`### Release held`, '', line], outputs: ['held=true', `needs=${needs}`], exit: 0 }
+}
+
 function read(path: string): string | null {
   return existsSync(path) ? readFileSync(path, 'utf8') : null
 }
 
 if (import.meta.main) {
   const i = process.argv.indexOf('--mode')
-  const mode = i >= 0 ? process.argv[i + 1] : 'refuse'
+  const asked = i >= 0 ? process.argv[i + 1] : 'refuse'
+  const mode: Mode = asked === 'hold' || asked === 'warn' ? asked : 'refuse'
   const dir = process.cwd()
   const get = githubGet(process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN)
   const module = await readPin({ pkg: read(join(dir, 'package.json')), installed: read(join(dir, 'node_modules', PROTOCOL_PACKAGE, 'package.json')), get })
   // The app is only asked when there is a pin to compare it with.
   const app: AppRead = module.ok ? await appProtocol(get) : { ok: false, why: 'no module pin' }
-  const decision = decide(module, app)
-  if (decision.action === 'refuse') {
-    console.log(`::${mode === 'warn' ? 'warning' : 'error'} file=package.json::${decision.message}`)
-    process.exit(mode === 'warn' ? 0 : 1)
-  }
-  console.log(decision.action === 'warn' ? `::warning::${decision.message}` : decision.message)
+  const said = say(decide(module, app), mode)
+  for (const line of said.lines) console.log(line)
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, said.outputs.map((o) => `${o}\n`).join(''))
+  if (process.env.GITHUB_STEP_SUMMARY && said.summary.length) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${said.summary.join('\n')}\n`)
+  process.exit(said.exit)
 }

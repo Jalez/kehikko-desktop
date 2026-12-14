@@ -74,7 +74,9 @@ jobs:
           only-new: "true"
 
       # Release order, as a warning only: the app may be released before this
-      # pull request merges. The release itself refuses (module-release.yml).
+      # pull request merges. It says the release will wait for the app; the
+      # release then holds, green, and goes out by itself once the app is out
+      # (module-release.yml, release-held-modules.yml).
       - name: The app already speaks the module's protocol
         if: github.event_name == 'pull_request' && matrix.os == fromJSON(inputs.runners)[0]
         continue-on-error: true
