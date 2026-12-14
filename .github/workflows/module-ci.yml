@@ -88,6 +88,97 @@ jobs:
         with:
           bun-version: ${{ inputs.bun-version }}
 
+      # Copies across the agent modules, as a warning only (gating comes later,
+      # once the modules' mains are under the records). The agent kit's
+      # copies.json lists the agent modules and records two numbers that only go
+      # down: `count` (copy groups) and `copied` (copied lines, no cutoff; protocol
+      # 2.181.0's kehikot-check-copies). A module in that list is measured with
+      # this pull request's tree in place of its own main and every other listed
+      # module's main (shallow clones), against the records and against its own
+      # base, and the groups that grew are listed. A module not in the list skips.
+      - name: Copies across the agent modules (warning only)
+        if: github.event_name == 'pull_request' && matrix.os == fromJSON(inputs.runners)[0]
+        continue-on-error: true
+        shell: bash
+        env:
+          REPO: ${{ github.repository }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          started=$SECONDS
+          work="$RUNNER_TEMP/copies"
+          mkdir -p "$work"
+          clone() { git clone --quiet --depth 1 --single-branch ${2:+--branch "$2"} "https://github.com/$1.git" "$3"; }
+          if ! curl -fsSL https://raw.githubusercontent.com/Jalez/kehikko-agent-kit/main/copies.json -o "$work/copies.json"; then
+            echo "::warning::check:copies: the agent kit's copies.json could not be read; skipped."
+            exit 0
+          fi
+          if ! jq -e --arg r "$REPO" '.modules | index($r)' "$work/copies.json" >/dev/null; then
+            echo "$REPO is not one of the agent modules in the kit's copies.json; nothing to measure."
+            exit 0
+          fi
+          # The checker: the newest protocol tag, its two files (it needs no dependencies).
+          tag="$(git ls-remote --tags --refs https://github.com/Jalez/kehikko-protocol.git 'v2.*' | sed 's#.*refs/tags/##' | sort -V | tail -1)"
+          git clone --quiet --depth 1 --branch "$tag" --filter=blob:none --sparse https://github.com/Jalez/kehikko-protocol.git "$work/protocol"
+          git -C "$work/protocol" sparse-checkout set --no-cone /bin/check-copies.ts /src/check/copies.ts
+          if ! grep -q -- '--json' "$work/protocol/bin/check-copies.ts"; then
+            echo "::warning::check:copies: the protocol's $tag has no --json (2.181.0); skipped."
+            exit 0
+          fi
+          # Every listed module's main; this one twice: this pull request's tree, and its base.
+          clone "$REPO" "$BASE_REF" "$work/base"
+          here=(); base=()
+          for repo in $(jq -r '.modules[]' "$work/copies.json"); do
+            if [ "$repo" = "$REPO" ]; then
+              here+=("$GITHUB_WORKSPACE"); base+=("$work/base")
+            else
+              clone "$repo" "" "$work/${repo#*/}"
+              here+=("$work/${repo#*/}"); base+=("$work/${repo#*/}")
+            fi
+          done
+          check="$work/protocol/bin/check-copies.ts"
+          (cd "$work" && bun "$check" --json --kit copies.json "${here[@]}" > here.json || true)
+          (cd "$work" && bun "$check" --json --kit copies.json "${base[@]}" > base.json || true)
+          (cd "$work" && bun "$check" --kit copies.json "${here[@]}" | head -2 || true)
+          cat > "$work/compare.ts" <<'TS'
+          const here = await Bun.file(process.argv[2]).json()
+          const base = await Bun.file(process.argv[3]).json()
+          const fmt = (n: number) => n.toLocaleString('en')
+          const warn = (text: string) => console.log(`::warning::check:copies: ${text}`)
+          for (const key of ['count', 'copied'] as const) {
+            const recorded = key === 'count' ? here.recorded : here.recordedCopied
+            const delta = here[key] - base[key]
+            const vsBase = delta > 0 ? `this pull request adds ${fmt(delta)} against ${process.env.BASE_REF}` : delta < 0 ? `this pull request takes away ${fmt(-delta)}` : `this pull request does not change it`
+            if (recorded == null) console.log(`${key}: ${fmt(here[key])}, no record; ${vsBase}.`)
+            else if (here[key] > recorded) warn(`${key} is ${fmt(here[key])}, ${fmt(here[key] - recorded)} above the kit's record of ${fmt(recorded)}; ${vsBase}.`)
+            else console.log(`${key}: ${fmt(here[key])}, within the record of ${fmt(recorded)}; ${vsBase}.`)
+            if (delta > 0 && (recorded == null || here[key] <= recorded)) warn(`${key} rose by ${fmt(delta)} against ${process.env.BASE_REF} (${fmt(base[key])} to ${fmt(here[key])}).`)
+          }
+          // Groups by kind, name and the files they are in; several in the same files are added up.
+          const key = (g: any) => `${g.kind} ${g.name ?? '(unnamed)'} in ${[...new Set(g.bodies.map((b: any) => `${b.module}:${b.path}`))].sort().join(', ')}`
+          const sum = (groups: any[]) => {
+            const out = new Map<string, { redundant: number; copied: number }>()
+            for (const g of groups) {
+              const one = out.get(key(g)) ?? { redundant: 0, copied: 0 }
+              one.redundant += g.redundant
+              one.copied += g.copied
+              out.set(key(g), one)
+            }
+            return out
+          }
+          const before = sum(base.groups)
+          const grew = [...sum(here.groups)]
+            .map(([k, now]) => ({ k, now, was: before.get(k) }))
+            .filter(({ now, was }) => !was || now.redundant > was.redundant || now.copied > was.copied)
+            .sort((a, b) => b.now.redundant - (b.was?.redundant ?? 0) - (a.now.redundant - (a.was?.redundant ?? 0)))
+          for (const { k, now, was } of grew.slice(0, 10)) {
+            warn(`${was ? 'grew' : 'new'}: ${k}: ${was ? `${was.redundant} to ` : ''}${now.redundant} lines, ${was ? `${was.copied} to ` : ''}${now.copied} copied.`)
+          }
+          if (grew.length > 10) warn(`and ${grew.length - 10} more groups grew.`)
+          if (!grew.length) console.log('No copy group grew against the base.')
+          TS
+          bun "$work/compare.ts" "$work/here.json" "$work/base.json"
+          echo "check:copies took $((SECONDS - started)) s."
+
       # Extra environment for the steps below.
       - name: Set the extra environment
         if: inputs.env != ''
