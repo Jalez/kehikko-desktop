@@ -188,6 +188,10 @@ impl Front {
     /// reaches `::1` first on macOS, and a front on one of them would leave the
     /// other to whatever else takes it.
     pub fn open(port: u16, socket: &Path) -> std::io::Result<Arc<Front>> {
+        /* A test never writes the person's own app.log: a test that listens uses `open_saying`. */
+        #[cfg(test)]
+        return Front::open_saying(port, socket, |_| {});
+        #[cfg(not(test))]
         Front::open_saying(port, socket, |line| crate::applog::say(crate::applog::Why::Front, line))
     }
 
