@@ -32,7 +32,15 @@
 //! `-` for a connection the shell holds no record of — which the host takes as
 //! an unknown caller, never as the shell.
 
-use std::collections::HashMap;
+//! ## Every failure is said
+//!
+//! A connection the front does not pass on is said in `app.log` (`Why::Front`): an `accept` that failed, a caller
+//! told Kehikot is busy, a hold that ran out, a thread that could not be made. Tonight's three minutes of
+//! `ECONNRESET` and empty replies left no line anywhere, so its cause could only be narrowed. They are counted
+//! (`Notes`) and said at most once per `SAY_EVERY` with the counts, so a storm is one line, not thousands. A thread
+//! that cannot be made is never a panic: the caller is told in HTTP, as when busy.
+
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -56,6 +64,83 @@ pub const MOST: usize = 4096;
 
 /// How long a caller told Kehikot is restarting or busy is asked to wait, in seconds.
 pub const RETRY_AFTER_S: u64 = 5;
+
+/// What the front failed to pass on is said at most this often, with the counts since the last line.
+pub const SAY_EVERY: Duration = Duration::from_secs(10);
+
+/// After an `accept` that failed, the next waits this long first, doubling to `ACCEPT_BACKOFF_MOST`: an error that
+/// repeats (out of file descriptors) must not spin a core while it lasts.
+const ACCEPT_BACKOFF_LEAST: Duration = Duration::from_millis(5);
+const ACCEPT_BACKOFF_MOST: Duration = Duration::from_secs(1);
+
+/// What the front could not pass on, counted by kind, and said in `app.log` at most every `SAY_EVERY`.
+pub struct Notes {
+    held: Mutex<NotesHeld>,
+    say: Box<dyn Fn(&str) + Send + Sync>,
+}
+
+struct NotesHeld {
+    counts: BTreeMap<&'static str, u64>,
+    /// The last detail of each kind (an error's words), said beside its count.
+    detail: BTreeMap<&'static str, String>,
+    last: Option<Instant>,
+}
+
+impl Notes {
+    pub fn new(say: impl Fn(&str) + Send + Sync + 'static) -> Notes {
+        Notes { held: Mutex::new(NotesHeld { counts: BTreeMap::new(), detail: BTreeMap::new(), last: None }), say: Box::new(say) }
+    }
+
+    /// One more of `kind`; said now when nothing was said for `SAY_EVERY`, else with the next line.
+    pub fn note(&self, kind: &'static str, detail: &str) {
+        let line = {
+            let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+            *held.counts.entry(kind).or_insert(0) += 1;
+            if !detail.is_empty() {
+                held.detail.insert(kind, detail.chars().take(120).collect());
+            }
+            let due = held.last.map(|at| at.elapsed() >= SAY_EVERY).unwrap_or(true);
+            if !due {
+                return;
+            }
+            Self::take(&mut held)
+        };
+        if let Some(line) = line {
+            (self.say)(&line);
+        }
+    }
+
+    /// What is counted and not said yet, said now (the front's clock calls this every `SAY_EVERY`).
+    pub fn flush(&self) {
+        let line = Self::take(&mut self.held.lock().unwrap_or_else(|e| e.into_inner()));
+        if let Some(line) = line {
+            (self.say)(&line);
+        }
+    }
+
+    fn take(held: &mut NotesHeld) -> Option<String> {
+        if held.counts.is_empty() {
+            return None;
+        }
+        let words: Vec<String> = held
+            .counts
+            .iter()
+            .map(|(kind, n)| match held.detail.get(kind) {
+                Some(d) => format!("{n} {kind} ({d})"),
+                None => format!("{n} {kind}"),
+            })
+            .collect();
+        held.counts.clear();
+        held.detail.clear();
+        held.last = Some(Instant::now());
+        Some(format!("not passed on to the host: {}", words.join("; ")))
+    }
+}
+
+/// A thread for one connection, or the reason none could be made. Never a panic.
+fn thread(name: &str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    std::thread::Builder::new().name(name.into()).spawn(work).map(|_| ())
+}
 
 /// The shell's records, by its own end's port towards the host.
 #[derive(Default)]
@@ -93,6 +178,8 @@ pub struct Front {
     open: AtomicUsize,
     /// `MOST`, or fewer in a test.
     most: AtomicUsize,
+    /// What could not be passed on, said in `app.log`.
+    pub notes: Arc<Notes>,
 }
 
 impl Front {
@@ -101,6 +188,11 @@ impl Front {
     /// reaches `::1` first on macOS, and a front on one of them would leave the
     /// other to whatever else takes it.
     pub fn open(port: u16, socket: &Path) -> std::io::Result<Arc<Front>> {
+        Front::open_saying(port, socket, |line| crate::applog::say(crate::applog::Why::Front, line))
+    }
+
+    /// `open`, saying what it could not pass on with `say` (a test listens).
+    pub fn open_saying(port: u16, socket: &Path, say: impl Fn(&str) + Send + Sync + 'static) -> std::io::Result<Arc<Front>> {
         let v4 = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
         let v6 = TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, port)))?;
         let records = bind_records(socket)?;
@@ -109,6 +201,15 @@ impl Front {
             records: Records::default(),
             open: AtomicUsize::new(0),
             most: AtomicUsize::new(MOST),
+            notes: Arc::new(Notes::new(say)),
+        });
+        let clock = Arc::downgrade(&front.notes);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(SAY_EVERY);
+            match clock.upgrade() {
+                Some(notes) => notes.flush(),
+                None => return,
+            }
         });
         for listener in [v4, v6] {
             let front = front.clone();
@@ -167,21 +268,53 @@ fn answer_one(records: &Records, stream: UnixStream) {
 }
 
 fn accept(front: Arc<Front>, listener: TcpListener) {
+    let mut backoff = ACCEPT_BACKOFF_LEAST;
     for client in listener.incoming() {
-        let Ok(client) = client else { continue };
+        let client = match client {
+            Ok(client) => {
+                backoff = ACCEPT_BACKOFF_LEAST;
+                client
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => {
+                // Out of file descriptors, or the system out of something: said, and not spun on.
+                front.notes.note("accept failed", &e.to_string());
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(ACCEPT_BACKOFF_MOST);
+                continue;
+            }
+        };
         if front.open.load(Ordering::SeqCst) >= front.most.load(Ordering::SeqCst) {
+            front.notes.note("busy (too many open)", "");
             /* On a thread of its own: answering waits a moment for the request to be read. */
-            std::thread::spawn(move || refuse(client, 503, "Kehikot is busy: too many connections are open. Nothing was done; try again in a moment."));
+            let Ok(again) = client.try_clone() else { continue };
+            if thread("front-refuse", move || refuse(again, 503, BUSY)).is_err() {
+                refuse(client, 503, BUSY);
+            }
             continue;
         }
         front.open.fetch_add(1, Ordering::SeqCst);
-        let front = front.clone();
-        std::thread::spawn(move || {
-            pass_on(&front, client);
+        let passing = front.clone();
+        let Ok(again) = client.try_clone() else {
             front.open.fetch_sub(1, Ordering::SeqCst);
+            front.notes.note("could not hold the connection", "");
+            continue;
+        };
+        let made = thread("front-pass", move || {
+            pass_on(&passing, client);
+            passing.open.fetch_sub(1, Ordering::SeqCst);
         });
+        if let Err(e) = made {
+            // The closure (and its count) never ran: undone here, and the caller told, never reset.
+            front.open.fetch_sub(1, Ordering::SeqCst);
+            front.notes.note("no thread for a connection", &e.to_string());
+            refuse(again, 503, BUSY);
+        }
     }
 }
+
+/// What a caller is told when the front cannot take its connection now.
+const BUSY: &str = "Kehikot is busy: too many connections are open. Nothing was done; try again in a moment.";
 
 /// Reach the host for one connection: at once when it answers, else held up to
 /// `hold` while none does. None when it did not come.
@@ -203,19 +336,29 @@ pub fn reach(backend: impl Fn() -> u16, hold: Duration) -> Option<TcpStream> {
 }
 
 fn pass_on(front: &Front, client: TcpStream) {
-    let Ok(caller) = client.peer_addr().map(|a| a.port()) else { return };
+    let Ok(caller) = client.peer_addr().map(|a| a.port()) else {
+        front.notes.note("caller gone before it was passed on", "");
+        return;
+    };
     let Some(up) = reach(|| front.backend(), HOLD) else {
+        front.notes.note(if front.backend() == 0 { "held 30 s, no host (restarting)" } else { "held 30 s, the host did not take it" }, "");
         // Nothing came: the caller is told so, in HTTP, with when to try again —
         // never a bare close, which a client reads as a reset (#795).
         refuse(client, 503, "Kehikot is restarting and did not come back within 30 seconds. Nothing was done; try again in a moment.");
         return;
     };
-    let Ok(ours) = up.local_addr().map(|a| a.port()) else { return };
+    let Ok(ours) = up.local_addr().map(|a| a.port()) else {
+        front.notes.note("no address towards the host", "");
+        refuse(client, 503, BUSY);
+        return;
+    };
     // Before the first byte: the host may ask for it as soon as it reads one.
     front.records.put(ours, caller);
     let _ = client.set_nodelay(true);
     let _ = up.set_nodelay(true);
-    pipe(client, up);
+    if let Err(e) = pipe(client, up) {
+        front.notes.note("no thread for a connection", &e.to_string());
+    }
     front.records.take(ours);
 }
 
@@ -267,11 +410,20 @@ fn json_text(s: &str) -> String {
 
 /// Bytes both ways until both are done. Each direction that ends closes the
 /// other's writing side, so a half-close is passed on as one.
-pub fn pipe(a: TcpStream, b: TcpStream) {
-    let (Ok(a2), Ok(b2)) = (a.try_clone(), b.try_clone()) else { return };
-    let there = std::thread::spawn(move || copy(a, b2));
+pub fn pipe(a: TcpStream, b: TcpStream) -> std::io::Result<()> {
+    let (a2, b2) = (a.try_clone()?, b.try_clone()?);
+    let there = match std::thread::Builder::new().name("front-pipe".into()).spawn(move || copy(a, b2)) {
+        Ok(there) => there,
+        Err(e) => {
+            // Nothing was passed on yet: the caller is told it is busy, never left with a reset.
+            drop(b);
+            refuse(a2, 503, BUSY);
+            return Err(e);
+        }
+    };
     copy(b, a2);
     let _ = there.join();
+    Ok(())
 }
 
 fn copy(mut from: TcpStream, mut to: TcpStream) {
@@ -408,6 +560,136 @@ mod tests {
         let mut said = String::new();
         c.read_to_string(&mut said).unwrap();
         assert!(said.contains("\"error\":\"Kehikot is restarting"), "{said}");
+    }
+
+    /// What could not be passed on is said: at once the first time, then at most every `SAY_EVERY` with the counts,
+    /// so a storm of thousands is one line.
+    #[test]
+    fn what_is_not_passed_on_is_said_counted_and_not_flooded() {
+        let said = Arc::new(Mutex::new(Vec::<String>::new()));
+        let into = said.clone();
+        let notes = Notes::new(move |line| into.lock().unwrap().push(line.to_string()));
+        notes.note("accept failed", "Too many open files (os error 24)");
+        for _ in 0..999 {
+            notes.note("accept failed", "Too many open files (os error 24)");
+            notes.note("busy (too many open)", "");
+        }
+        assert_eq!(said.lock().unwrap().len(), 1, "one line at once, the rest held: {:?}", said.lock().unwrap());
+        notes.flush();
+        let lines = said.lock().unwrap().clone();
+        assert_eq!(lines[0], "not passed on to the host: 1 accept failed (Too many open files (os error 24))");
+        assert_eq!(lines[1], "not passed on to the host: 999 accept failed (Too many open files (os error 24)); 999 busy (too many open)");
+        notes.flush();
+        assert_eq!(said.lock().unwrap().len(), 2, "nothing new, nothing said");
+    }
+
+    /// A busy caller is said in the log too, not only told.
+    #[test]
+    fn a_busy_refusal_is_said() {
+        let public = spare_port().unwrap();
+        let said = Arc::new(Mutex::new(Vec::<String>::new()));
+        let into = said.clone();
+        let front = Front::open_saying(public, &scratch("busy-said"), move |line| into.lock().unwrap().push(line.to_string())).unwrap();
+        let (inner, _told) = host(front.clone());
+        front.up(inner);
+        front.set_most(0);
+        let mut c = TcpStream::connect(("127.0.0.1", public)).unwrap();
+        c.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        let mut back = String::new();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        c.read_to_string(&mut back).unwrap();
+        assert!(back.starts_with("HTTP/1.1 503 "), "{back}");
+        front.notes.flush();
+        assert!(said.lock().unwrap().iter().any(|line| line.contains("busy (too many open)")), "{:?}", said.lock().unwrap());
+    }
+
+    /// Load: about 2000 connections held open through the front, then a reconnect storm of 2000 more from many
+    /// threads at once. Every caller gets its bytes back or is told in HTTP to try again — never an empty reply or a
+    /// reset, whatever runs out (threads: two per connection here, three with the stand-in host; file descriptors).
+    #[test]
+    fn two_thousand_held_and_a_storm_never_reset() {
+        raise_file_limit();
+        let public = spare_port().unwrap();
+        let said = Arc::new(Mutex::new(Vec::<String>::new()));
+        let into = said.clone();
+        let front = Front::open_saying(public, &scratch("load"), move |line| into.lock().unwrap().push(line.to_string())).unwrap();
+        let (inner, _told) = host(front.clone());
+        front.up(inner);
+        let outcome = |c: &mut TcpStream| -> &'static str {
+            c.set_read_timeout(Some(Duration::from_secs(40))).unwrap();
+            if c.write_all(b"x").is_err() {
+                return "reset";
+            }
+            let mut b = [0u8; 12];
+            match c.read(&mut b) {
+                Ok(1) if b[0] == b'x' => "passed",
+                Ok(n) if n > 0 && b[..n].starts_with(b"HTTP/1.1 503") => "busy",
+                Ok(0) => "empty",
+                Ok(_) => "other",
+                Err(_) => "reset",
+            }
+        };
+        let mut held = Vec::new();
+        let mut counts: HashMap<&'static str, usize> = HashMap::new();
+        for _ in 0..2000 {
+            match TcpStream::connect(("127.0.0.1", public)) {
+                Ok(mut c) => {
+                    *counts.entry(outcome(&mut c)).or_default() += 1;
+                    held.push(c);
+                }
+                Err(_) => *counts.entry("refused").or_default() += 1,
+            }
+        }
+        let storm: Vec<_> = (0..50)
+            .map(|_| {
+                std::thread::spawn(move || {
+                    let mut seen: HashMap<&'static str, usize> = HashMap::new();
+                    for _ in 0..40 {
+                        let one = match TcpStream::connect(("127.0.0.1", public)) {
+                            Ok(mut c) => {
+                                c.set_read_timeout(Some(Duration::from_secs(40))).unwrap();
+                                if c.write_all(b"y").is_err() {
+                                    "reset"
+                                } else {
+                                    let mut b = [0u8; 12];
+                                    match c.read(&mut b) {
+                                        Ok(1) if b[0] == b'y' => "passed",
+                                        Ok(n) if n > 0 && b[..n].starts_with(b"HTTP/1.1 503") => "busy",
+                                        Ok(0) => "empty",
+                                        Ok(_) => "other",
+                                        Err(_) => "reset",
+                                    }
+                                }
+                            }
+                            Err(_) => "refused",
+                        };
+                        *seen.entry(one).or_default() += 1;
+                    }
+                    seen
+                })
+            })
+            .collect();
+        for one in storm {
+            for (k, n) in one.join().unwrap() {
+                *counts.entry(k).or_default() += n;
+            }
+        }
+        drop(held);
+        front.notes.flush();
+        let bad: usize = ["empty", "reset", "other"].iter().map(|k| counts.get(k).copied().unwrap_or(0)).sum();
+        assert_eq!(bad, 0, "every caller answered or told: {counts:?}; said: {:?}", said.lock().unwrap());
+        assert!(counts.get("passed").copied().unwrap_or(0) >= 2000, "{counts:?}");
+    }
+
+    /// The test process holds every end itself (caller, front, stand-in host): it needs more than the default.
+    fn raise_file_limit() {
+        unsafe {
+            let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+                limit.rlim_cur = limit.rlim_max.min(32_768);
+                let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            }
+        }
     }
 
     #[test]
