@@ -40,8 +40,12 @@ jobs:
           workspaces: src-tauri -> target
           key: rust-checks
 
+      # KEHIKKO_LOAD_TESTS: the front's load tests (thousands of connections held, a reconnect storm, a low open-files
+      # limit) run here and only here. On a person's Mac they once used up every local port (front.rs, `load_tests`).
       - name: Test
         working-directory: src-tauri
+        env:
+          KEHIKKO_LOAD_TESTS: '1'
         run: cargo test --lib --locked
 
       - name: Clippy
