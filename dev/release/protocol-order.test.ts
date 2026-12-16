@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 
-import { appProtocol, decide, githubGet, type Get, parsePin, readPin, say } from './protocol-order'
+import { appProtocol, decide, decideHost, githubGet, type Get, hostProtocol, parsePin, readPin, say } from './protocol-order'
 
 const SHA = 'ff00642e5ce5fcff8e95d187f596440b565111e0'
 const HOST_PKG = (pin: string) => JSON.stringify({ dependencies: { 'kehikot-module-protocol': pin } })
@@ -139,5 +139,40 @@ describe('what each mode says', () => {
   test('unreadable: a warning and a pass, never held', async () => {
     const said = say({ action: 'warn', message: 'Release order not checked: offline.' }, 'hold')
     expect(said).toEqual({ lines: ['::warning::Release order not checked: offline.'], summary: [], outputs: ['held=false'], exit: 0 })
+  })
+})
+
+describe("the host's main pin", () => {
+  const main = (pin: string, extra: Record<string, string> = {}): Get => {
+    const files: Record<string, string> = { 'repos/Jalez/kehikko/contents/package.json?ref=main': HOST_PKG(pin), ...extra }
+    return async (path) => {
+      if (!(path in files)) throw new Error(`GitHub answered 404 for ${path}`)
+      return files[path]
+    }
+  }
+  const check = async (pkg: string, get: Get) => decideHost(await readPin({ pkg, installed: null, get }), await hostProtocol(get))
+
+  test('a module pin above the host main pin fails the pull request, with the order to follow', async () => {
+    const said = say(await check(module(TAG_PIN('2.183.0')), main(TAG_PIN('2.181.2'))), 'host')
+    expect(said.exit).toBe(1)
+    expect(said.lines[0]).toBe(
+      "::error file=package.json::This module pins protocol 2.183.0, above the 2.181.2 that Jalez/kehikko's main pins. The next app is built from that main, so this module's release would wait for a host pin nobody has made. Pin Jalez/kehikko to 2.183.0 or later first (one PR there), then re-run this check.",
+    )
+  })
+
+  test('equal or older passes; a host pinned by commit is resolved', async () => {
+    expect((await check(module(TAG_PIN('2.184.0')), main(TAG_PIN('2.184.0')))).action).toBe('pass')
+    expect((await check(module(TAG_PIN('2.100.0')), main(TAG_PIN('2.184.0')))).action).toBe('pass')
+    const bySha = main('git+https://github.com/Jalez/kehikko-protocol.git#1234567abc', { 'repos/Jalez/kehikko-protocol/contents/package.json?ref=1234567abc': JSON.stringify({ version: '2.184.0' }) })
+    expect((await check(module(TAG_PIN('2.184.0')), bySha)).action).toBe('pass')
+  })
+
+  test('an unreadable host warns and passes', async () => {
+    const said = await check(module(TAG_PIN('2.184.0')), async () => {
+      throw new Error('GitHub answered 403 (rate limited) for x')
+    })
+    expect(said.action).toBe('warn')
+    expect(said.message).toContain('Host pin not checked')
+    expect(say(said, 'host').exit).toBe(0)
   })
 })

@@ -5,16 +5,17 @@
 # before tagging) keeps the run green and outputs `held: true` with the protocol
 # it waits for, so the caller skips the tag; `mode: refuse` fails the run (a tag
 # pushed by hand); `mode: warn` (module-ci.yml) tells the pull request the
-# release will wait. A pin or release that cannot be read is a warning and a pass. Logic: dev/release/protocol-order.ts (tested in
+# release will wait; `mode: host` (module-ci.yml) fails a pull request whose
+# pin is above the one Jalez/kehikko's main pins (the host is pinned first). A pin or release that cannot be read is a warning and a pass. Logic: dev/release/protocol-order.ts (tested in
 # protocol-order.test.ts).
 #
 # Needs the module checked out (its package.json is read).
 name: Protocol is released
-description: Refuse (or warn) when the module pins a protocol newer than the newest published app release speaks.
+description: Refuse (or warn) when the module pins a protocol newer than the newest published app release speaks, or (mode host) than the host main pins.
 
 inputs:
   mode:
-    description: "hold (green, output held), refuse (fail the run) or warn (never fail)."
+    description: "hold (green, output held), refuse (fail the run), warn (never fail) or host (fail a pin above the host main pin)."
     default: refuse
   token:
     description: The token that reads the app and host repositories.
