@@ -573,6 +573,32 @@ mod tests {
         (port, rx)
     }
 
+    /// A stand-in host for the load tests: echoes what each connection sends, every connection a task on ONE thread, so
+    /// the test process gains no thread per connection (a thread each ran a CI runner out of threads at 2000).
+    fn echo_host() -> u16 {
+        let host = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let port = host.local_addr().unwrap().port();
+        host.set_nonblocking(true).unwrap();
+        std::thread::spawn(move || {
+            let io = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            io.block_on(async move {
+                let host = tokio::net::TcpListener::from_std(host).unwrap();
+                loop {
+                    let Ok((mut s, _)) = host.accept().await else { continue };
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 64];
+                        while let Ok(n) = s.read(&mut buf).await {
+                            if n == 0 || s.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+            });
+        });
+        port
+    }
+
     #[test]
     fn passes_bytes_on_and_keeps_the_record_only_while_open() {
         let public = spare_port().unwrap();
@@ -714,7 +740,7 @@ mod tests {
         let said = Arc::new(Mutex::new(Vec::<String>::new()));
         let into = said.clone();
         let front = Front::open_saying(public, &scratch("load"), move |line| into.lock().unwrap().push(line.to_string())).unwrap();
-        let (inner, _told) = host(front.clone());
+        let inner = echo_host();
         front.up(inner);
         let outcome = |c: &mut TcpStream| -> &'static str {
             c.set_read_timeout(Some(Duration::from_secs(40))).unwrap();
@@ -799,27 +825,7 @@ mod tests {
             return in_a_child("front::tests::threads_do_not_grow_with_connections", CHILD);
         }
         raise_file_limit();
-        // The stand-in host: echoes, on one thread.
-        let host = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
-        let host_port = host.local_addr().unwrap().port();
-        host.set_nonblocking(true).unwrap();
-        std::thread::spawn(move || {
-            let io = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            io.block_on(async move {
-                let host = tokio::net::TcpListener::from_std(host).unwrap();
-                loop {
-                    let Ok((mut s, _)) = host.accept().await else { continue };
-                    tokio::spawn(async move {
-                        let mut buf = [0u8; 64];
-                        while let Ok(n) = s.read(&mut buf).await {
-                            if n == 0 || s.write_all(&buf[..n]).await.is_err() {
-                                break;
-                            }
-                        }
-                    });
-                }
-            });
-        });
+        let host_port = echo_host();
         let public = spare_port().unwrap();
         let front = Front::open_saying(public, &scratch("threads").join("records.sock"), |_| {}).unwrap();
         front.up(host_port);
