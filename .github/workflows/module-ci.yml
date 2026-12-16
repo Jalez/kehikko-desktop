@@ -322,6 +322,33 @@ jobs:
             echo "Not an agent module, or a protocol older than the check; skipped."
           fi
 
+      # Code health, as numbers that only go down (protocol 2.182.0): a module
+      # that records health.json (files over 500 lines, functions over 80,
+      # import cycles, exported values nothing uses, any written out) is held
+      # to it, and on a pull request the record may not rise above the base
+      # branch's. A module without health.json, or on an older protocol, has
+      # nothing to hold yet; it adopts the check in the PR that writes one.
+      - name: Code health only goes down
+        shell: bash
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          check=node_modules/kehikot-module-protocol/bin/check-health.ts
+          if [ ! -f health.json ]; then
+            echo "No health.json; nothing to hold. Write one with: bun $check --write"
+            exit 0
+          fi
+          if [ ! -f "$check" ]; then
+            echo "::error file=health.json::health.json is recorded, and the module's protocol is older than 2.182.0: pin kehikot-module-protocol 2.182.0 or newer."
+            exit 1
+          fi
+          if [ -n "$BASE" ]; then
+            git fetch --quiet --depth 1 origin "refs/heads/$BASE:refs/remotes/origin/$BASE"
+            bun "$check" --against "origin/$BASE" .
+          else
+            bun "$check" .
+          fi
+
       - name: Build
         shell: bash
         run: |
