@@ -10,10 +10,16 @@
 #
 # Nobody tags by hand. On a push to main, the `tag` job checks whether
 # package.json's version is newer than the latest vX.Y.Z tag and
-# notes/<version>.md exists; if so it creates the annotated tag
-# (.github/actions/tag-on-merge) and the `release` job publishes it in the same
-# run, because a tag made with GITHUB_TOKEN starts no workflow of its own. A tag
-# pushed by hand (the owner) is still released the old way.
+# notes/<version>.md exists; if so it PLANS the tag, and the `release` job
+# builds, tests and bundles the pushed commit, drafts the release with its
+# bundle attached, creates the annotated tag (.github/actions/tag-on-merge) and
+# publishes the draft, in the same run, because a tag made with GITHUB_TOKEN
+# starts no workflow of its own. The tag is created last so it is never out
+# without its bundle: an updater that saw a new tag before its bundle was
+# uploaded (8 to 17 minutes later) installed the release from git, and the
+# module ran as its own process instead of in the shared one (kehikko H6). A
+# release that fails before then leaves no tag behind. A tag pushed by hand
+# (the owner) is still released the old way.
 #
 # The caller, in the module repository:
 #
@@ -107,7 +113,7 @@ jobs:
       group: module-tag-${{ github.repository }}
       cancel-in-progress: false
     outputs:
-      tag: ${{ steps.tag.outputs.tag }}
+      planned: ${{ steps.tag.outputs.planned }}
       held: ${{ steps.order.outputs.held }}
     steps:
       - uses: actions/checkout@v4
@@ -133,33 +139,38 @@ jobs:
         with:
           only-new: "true"
 
+      # Planned only: the `release` job creates it once the release and its bundle are drafted.
       - id: tag
         if: steps.order.outputs.held != 'true'
         uses: Jalez/kehikko-desktop/.github/actions/tag-on-merge@main
+        with:
+          create: "false"
 
   release:
     needs: tag
-    # The tag this run made, or the tag this run was started on.
-    if: ${{ !cancelled() && !failure() && (needs.tag.outputs.tag != '' || github.ref_type == 'tag') }}
+    # The tag this run planned, or the tag this run was started on.
+    if: ${{ !cancelled() && !failure() && (needs.tag.outputs.planned != '' || github.ref_type == 'tag') }}
     runs-on: ${{ inputs.runs-on }}
     concurrency:
-      group: module-release-${{ github.repository }}-${{ needs.tag.outputs.tag || github.ref_name }}
+      group: module-release-${{ github.repository }}-${{ needs.tag.outputs.planned || github.ref_name }}
       cancel-in-progress: false
     outputs:
       id: ${{ steps.manifest.outputs.id }}
       version: ${{ steps.version.outputs.version }}
     env:
-      TAG: ${{ needs.tag.outputs.tag || github.ref_name }}
+      TAG: ${{ needs.tag.outputs.planned || github.ref_name }}
+      # Set when this run planned the tag: it does not exist yet, and the pushed commit is released.
+      PLANNED: ${{ needs.tag.outputs.planned }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ needs.tag.outputs.planned != '' && github.sha || env.TAG }}
           fetch-depth: 0
 
       # A tag pushed by hand skips the `tag` job, so the order is checked here;
-      # a tag made by this run was checked there.
+      # a tag planned by this run was checked there.
       - name: The app already speaks the module's protocol
-        if: needs.tag.outputs.tag == ''
+        if: needs.tag.outputs.planned == ''
         uses: Jalez/kehikko-desktop/.github/actions/protocol-order@main
         with:
           mode: refuse
@@ -183,6 +194,20 @@ jobs:
           if [ "$tag" != "v$version" ]; then
             echo "::error::Tag $tag does not match package.json version $version (expected v$version)."
             exit 1
+          fi
+          if [ -n "$PLANNED" ]; then
+            # Planned by this run: the pushed commit of main, tagged at the end. A tag there already
+            # was made by another run of the same version, which released it.
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+              echo "::error::$tag was created while this run waited (another push of the same version released it). Nothing was published here."
+              exit 1
+            fi
+            {
+              echo "tag=$tag"
+              echo "version=$version"
+              echo "commit=$GITHUB_SHA"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           type="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.type)"
           if [ "$type" != "tag" ]; then
@@ -366,16 +391,15 @@ jobs:
           ARCHIVE: ${{ steps.bundle.outputs.archive }}
         run: bun node_modules/kehikot-module-protocol/bin/bundle.ts smoke "$ARCHIVE"
 
-      - name: Publish the release
+      # The release's body, and its title, for the draft below and the publish after it.
+      - name: Write the release body
+        id: body
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
           VERSION: ${{ steps.version.outputs.version }}
           COMMIT: ${{ steps.version.outputs.commit }}
           NAME: ${{ steps.manifest.outputs.name }}
           WHATS_NEW: ${{ steps.notes.outputs.body }}
           WORKS_WITH: ${{ steps.works.outputs.line }}
-          ARCHIVE: ${{ steps.bundle.outputs.archive }}
         run: |
           body="$RUNNER_TEMP/release-body.md"
           if [ -n "$WORKS_WITH" ]; then
@@ -383,18 +407,62 @@ jobs:
           else
             printf "### What's new\n%s\n\n<sub>Built from %s</sub>\n" "$WHATS_NEW" "${COMMIT:0:7}" > "$body"
           fi
-          title="$NAME $VERSION"
+          {
+            echo "file=$body"
+            echo "title=$NAME $VERSION"
+          } >> "$GITHUB_OUTPUT"
+
+      # Planned here: the release is drafted with its bundle BEFORE the tag exists (a draft makes no
+      # tag), so the tag never points at a release with no bundle yet. A draft left by an earlier
+      # attempt of this version is replaced.
+      - name: Draft the release with its bundle
+        if: env.PLANNED != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.version.outputs.commit }}
+          ARCHIVE: ${{ steps.bundle.outputs.archive }}
+          BODY: ${{ steps.body.outputs.file }}
+          TITLE: ${{ steps.body.outputs.title }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id" |
+            while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"; done
           assets=()
           if [ -n "$ARCHIVE" ]; then assets=("$ARCHIVE" "$ARCHIVE.sha256"); fi
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file "$body" \
-              --draft=false --prerelease=false --latest
-            if [ ${#assets[@]} -gt 0 ]; then gh release upload "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber; fi
+          gh release create "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --draft --target "$COMMIT" \
+            --title "$TITLE" --notes-file "$BODY"
+
+      - name: Create the tag
+        id: tagged
+        if: env.PLANNED != ''
+        uses: Jalez/kehikko-desktop/.github/actions/tag-on-merge@main
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAGGED: ${{ steps.tagged.outputs.tag }}
+          ARCHIVE: ${{ steps.bundle.outputs.archive }}
+          BODY: ${{ steps.body.outputs.file }}
+          TITLE: ${{ steps.body.outputs.title }}
+        run: |
+          if [ -n "$PLANNED" ]; then
+            if [ "$TAGGED" != "$TAG" ]; then
+              echo "::error::$TAG was not created by this run (it said '$TAGGED'); its draft is left unpublished."
+              exit 1
+            fi
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest
           else
-            gh release create "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$title" \
-              --notes-file "$body" --latest
+            assets=()
+            if [ -n "$ARCHIVE" ]; then assets=("$ARCHIVE" "$ARCHIVE.sha256"); fi
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TITLE" --notes-file "$BODY" \
+                --draft=false --prerelease=false --latest
+              if [ ${#assets[@]} -gt 0 ]; then gh release upload "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber; fi
+            else
+              gh release create "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TITLE" \
+                --notes-file "$BODY" --latest
+            fi
           fi
-          echo "Released $title: $(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url)"
+          echo "Released $TITLE: $(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url)"
 
   # Tell Kehikot's update feed (Jalez/kehikko, .github/workflows/update-feed.yml)
   # that a release is out, so it is rebuilt now rather than at its next
