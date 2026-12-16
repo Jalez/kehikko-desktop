@@ -1,0 +1,53 @@
+# The app's own Rust: `cargo test --lib` and clippy, on every pull request that changes it. Read-only, no secrets.
+#
+# The front (src-tauri/src/front.rs) holds every agent's connection to Kehikot. A change to it shipped once with
+# only a local test run as its evidence, because no check here ran cargo at all. macOS, as the app ships; the
+# target directory is cached (swatinem/rust-cache), so a run that changes little takes minutes, not a full build.
+#
+# Filtered by path: a pull request that changes no Rust gets no run at all (never a skipped run that counts as
+# passed). A description edit does not trigger it (types), so there is no skipped run there either.
+name: rust
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'src-tauri/**'
+      - '.github/workflows/rust.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: rust-checks
+
+      # KEHIKKO_LOAD_TESTS: the front's load tests (thousands of connections held, a reconnect storm, a low open-files
+      # limit) run here and only here. On a person's Mac they once used up every local port (front.rs, `load_tests`).
+      - name: Test
+        working-directory: src-tauri
+        env:
+          KEHIKKO_LOAD_TESTS: '1'
+        run: cargo test --lib --locked
+
+      - name: Clippy
+        working-directory: src-tauri
+        run: cargo clippy --lib --tests --locked -- -D warnings

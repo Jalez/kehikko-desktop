@@ -40,14 +40,24 @@
 //! (`Notes`) and said at most once per `SAY_EVERY` with the counts, so a storm is one line, not thousands. A thread
 //! that cannot be made is never a panic: the caller is told in HTTP, as when busy.
 
+//! ## A fixed few threads, whatever is open
+//!
+//! Every agent session holds about one connection per MCP door through here, most of them event streams that stay open
+//! for the session's life: a few dozen sessions are well over a thousand connections. A thread per direction of each
+//! held 1178 threads for about 1150 connections (2026-12-16), each with its stack, and a thread that could not be made
+//! refused a caller. The connections are now tasks on one small runtime (`IO_THREADS`): accepting, holding while no
+//! host answers, passing bytes both ways and refusing are all waits on sockets, never a thread each.
+
 use std::collections::{BTreeMap, HashMap};
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// How long a connection that arrives while no host answers is held.
 pub const HOLD: Duration = Duration::from_secs(30);
@@ -61,6 +71,9 @@ const RETRY: Duration = Duration::from_millis(100);
 /// dropped — that was an `ECONNRESET` for a call the host would have answered —
 /// but told in HTTP that Kehikot is busy, and when to try again (`busy`).
 pub const MOST: usize = 4096;
+
+/// The threads that carry every connection the front passes on, however many are open.
+pub const IO_THREADS: usize = 2;
 
 /// How long a caller told Kehikot is restarting or busy is asked to wait, in seconds.
 pub const RETRY_AFTER_S: u64 = 5;
@@ -137,11 +150,6 @@ impl Notes {
     }
 }
 
-/// A thread for one connection, or the reason none could be made. Never a panic.
-fn thread(name: &str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
-    std::thread::Builder::new().name(name.into()).spawn(work).map(|_| ())
-}
-
 /// The shell's records, by its own end's port towards the host.
 #[derive(Default)]
 pub struct Records(Mutex<HashMap<u16, u16>>);
@@ -180,6 +188,8 @@ pub struct Front {
     most: AtomicUsize,
     /// What could not be passed on, said in `app.log`.
     pub notes: Arc<Notes>,
+    /// Where every connection runs (`IO_THREADS`).
+    io: tokio::runtime::Runtime,
 }
 
 impl Front {
@@ -198,12 +208,20 @@ impl Front {
         let v4 = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
         let v6 = TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, port)))?;
         let records = bind_records(socket)?;
+        let io = tokio::runtime::Builder::new_multi_thread().worker_threads(IO_THREADS).thread_name("front-io").enable_io().enable_time().build()?;
+        let mut listeners = Vec::new();
+        for listener in [v4, v6] {
+            listener.set_nonblocking(true)?;
+            let _inside = io.enter();
+            listeners.push(tokio::net::TcpListener::from_std(listener)?);
+        }
         let front = Arc::new(Front {
             backend: AtomicU16::new(0),
             records: Records::default(),
             open: AtomicUsize::new(0),
             most: AtomicUsize::new(MOST),
             notes: Arc::new(Notes::new(say)),
+            io,
         });
         let clock = Arc::downgrade(&front.notes);
         std::thread::spawn(move || loop {
@@ -213,9 +231,8 @@ impl Front {
                 None => return,
             }
         });
-        for listener in [v4, v6] {
-            let front = front.clone();
-            std::thread::spawn(move || accept(front, listener));
+        for listener in listeners {
+            front.io.spawn(accept(front.clone(), listener));
         }
         let answering = front.clone();
         std::thread::spawn(move || {
@@ -326,11 +343,11 @@ fn answer_one(records: &Records, stream: UnixStream) {
     let _ = writer.write_all(answer(records, &line).as_bytes());
 }
 
-fn accept(front: Arc<Front>, listener: TcpListener) {
+async fn accept(front: Arc<Front>, listener: tokio::net::TcpListener) {
     let mut backoff = ACCEPT_BACKOFF_LEAST;
-    for client in listener.incoming() {
-        let client = match client {
-            Ok(client) => {
+    loop {
+        let client = match listener.accept().await {
+            Ok((client, _)) => {
                 backoff = ACCEPT_BACKOFF_LEAST;
                 client
             }
@@ -338,35 +355,24 @@ fn accept(front: Arc<Front>, listener: TcpListener) {
             Err(e) => {
                 // Out of file descriptors, or the system out of something: said, and not spun on.
                 front.notes.note("accept failed", &e.to_string());
-                std::thread::sleep(backoff);
+                tokio::time::sleep(backoff).await;
                 backoff = (backoff * 2).min(ACCEPT_BACKOFF_MOST);
                 continue;
             }
         };
         if front.open.load(Ordering::SeqCst) >= front.most.load(Ordering::SeqCst) {
             front.notes.note("busy (too many open)", "");
-            /* On a thread of its own: answering waits a moment for the request to be read. */
-            let Ok(again) = client.try_clone() else { continue };
-            if thread("front-refuse", move || refuse(again, 503, BUSY)).is_err() {
-                refuse(client, 503, BUSY);
-            }
+            /* A task of its own: answering waits a moment for the request to be read. */
+            tokio::spawn(refuse(client, 503, BUSY));
             continue;
         }
-        let Ok(again) = client.try_clone() else {
-            front.notes.note("could not hold the connection", "");
-            continue;
-        };
         let passing = front.clone();
-        if let Err(e) = passed(&front, move || pass_on(&passing, client)) {
-            // The work never ran, and its slot was given back with it: the caller is told, never reset.
-            front.notes.note("no thread for a connection", &e.to_string());
-            refuse(again, 503, BUSY);
-        }
+        passed(&front, async move { pass_on(&passing, client).await });
     }
 }
 
-/// One connection's place in `open`, given back when it is dropped: when its work returns, when it panics, and when its
-/// thread could not be made. A count given back by a statement after the work was skipped by a panic, and every
+/// One connection's place in `open`, given back when it is dropped: when its work returns, and when it panics (a task
+/// that panics is dropped, and what it held with it). A count given back by a statement after the work was skipped by a panic, and every
 /// panic then held a place for good, until `open` reached `MOST` and every caller was told Kehikot is busy.
 struct Slot(Arc<Front>);
 
@@ -383,13 +389,14 @@ impl Drop for Slot {
     }
 }
 
-/// `work` for one connection, on a thread of its own, holding a slot in `open` for as long as it runs, whatever way it ends.
-fn passed(front: &Arc<Front>, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+/// `work` for one connection, as a task on the front's runtime, holding a slot in `open` for as long as it runs, whatever
+/// way it ends.
+fn passed(front: &Arc<Front>, work: impl std::future::Future<Output = ()> + Send + 'static) {
     let slot = Slot::take(front);
-    thread("front-pass", move || {
+    front.io.spawn(async move {
         let _slot = slot;
-        work();
-    })
+        work.await;
+    });
 }
 
 /// What a caller is told when the front cannot take its connection now.
@@ -397,47 +404,47 @@ const BUSY: &str = "Kehikot is busy: too many connections are open. Nothing was 
 
 /// Reach the host for one connection: at once when it answers, else held up to
 /// `hold` while none does. None when it did not come.
-pub fn reach(backend: impl Fn() -> u16, hold: Duration) -> Option<TcpStream> {
+pub async fn reach(backend: impl Fn() -> u16, hold: Duration) -> Option<tokio::net::TcpStream> {
     let until = Instant::now() + hold;
     loop {
         let port = backend();
         if port != 0 {
             let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-            if let Ok(up) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
+            if let Ok(Ok(up)) = tokio::time::timeout(Duration::from_millis(500), tokio::net::TcpStream::connect(addr)).await {
                 return Some(up);
             }
         }
         if Instant::now() >= until {
             return None;
         }
-        std::thread::sleep(RETRY);
+        tokio::time::sleep(RETRY).await;
     }
 }
 
-fn pass_on(front: &Front, client: TcpStream) {
+async fn pass_on(front: &Front, mut client: tokio::net::TcpStream) {
     let Ok(caller) = client.peer_addr().map(|a| a.port()) else {
         front.notes.note("caller gone before it was passed on", "");
         return;
     };
-    let Some(up) = reach(|| front.backend(), HOLD) else {
+    let Some(mut up) = reach(|| front.backend(), HOLD).await else {
         front.notes.note(if front.backend() == 0 { "held 30 s, no host (restarting)" } else { "held 30 s, the host did not take it" }, "");
         // Nothing came: the caller is told so, in HTTP, with when to try again —
         // never a bare close, which a client reads as a reset (#795).
-        refuse(client, 503, "Kehikot is restarting and did not come back within 30 seconds. Nothing was done; try again in a moment.");
+        refuse(client, 503, "Kehikot is restarting and did not come back within 30 seconds. Nothing was done; try again in a moment.").await;
         return;
     };
     let Ok(ours) = up.local_addr().map(|a| a.port()) else {
         front.notes.note("no address towards the host", "");
-        refuse(client, 503, BUSY);
+        refuse(client, 503, BUSY).await;
         return;
     };
     // Before the first byte: the host may ask for it as soon as it reads one.
     front.records.put(ours, caller);
     let _ = client.set_nodelay(true);
     let _ = up.set_nodelay(true);
-    if let Err(e) = pipe(client, up) {
-        front.notes.note("no thread for a connection", &e.to_string());
-    }
+    // Bytes both ways until both are done; a direction that ends closes the other's writing side, so a half-close is
+    // passed on as one.
+    let _ = tokio::io::copy_bidirectional(&mut client, &mut up).await;
     front.records.take(ours);
 }
 
@@ -447,15 +454,13 @@ fn pass_on(front: &Front, client: TcpStream) {
 /// RESET, and the caller would see `ECONNRESET` instead of the words. The body
 /// is JSON with `error`, which an MCP client shows. Pure HTTP/1.1, no client
 /// state: a caller that sent nothing still gets it.
-pub fn refuse(mut client: TcpStream, status: u16, why: &str) {
-    let _ = client.set_read_timeout(Some(Duration::from_millis(200)));
+pub async fn refuse(mut client: tokio::net::TcpStream, status: u16, why: &'static str) {
     let mut sink = [0u8; 8192];
     let mut read = 0usize;
     while read < 64 * 1024 {
-        match client.read(&mut sink) {
-            Ok(0) => break,
-            Ok(n) => read += n,
-            Err(_) => break,
+        match tokio::time::timeout(Duration::from_millis(200), client.read(&mut sink)).await {
+            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+            Ok(Ok(n)) => read += n,
         }
     }
     let body = format!("{{\"ok\":false,\"error\":{}}}", json_text(why));
@@ -464,12 +469,15 @@ pub fn refuse(mut client: TcpStream, status: u16, why: &str) {
         if status == 503 { "Service Unavailable" } else { "Error" },
         body.len()
     );
-    let _ = client.write_all(head.as_bytes());
-    let _ = client.write_all(body.as_bytes());
-    let _ = client.shutdown(Shutdown::Write);
+    let _ = client.write_all(head.as_bytes()).await;
+    let _ = client.write_all(body.as_bytes()).await;
+    let _ = client.shutdown().await;
     // Read whatever else comes until the caller closes, so the close is a FIN on both sides.
-    let _ = client.set_read_timeout(Some(Duration::from_millis(500)));
-    while matches!(client.read(&mut sink), Ok(n) if n > 0) {}
+    while let Ok(Ok(n)) = tokio::time::timeout(Duration::from_millis(500), client.read(&mut sink)).await {
+        if n == 0 {
+            break;
+        }
+    }
 }
 
 /// A JSON string literal, for the one line `refuse` says.
@@ -487,42 +495,6 @@ fn json_text(s: &str) -> String {
     out
 }
 
-/// Bytes both ways until both are done. Each direction that ends closes the
-/// other's writing side, so a half-close is passed on as one.
-pub fn pipe(a: TcpStream, b: TcpStream) -> std::io::Result<()> {
-    let (a2, b2) = (a.try_clone()?, b.try_clone()?);
-    let there = match std::thread::Builder::new().name("front-pipe".into()).spawn(move || copy(a, b2)) {
-        Ok(there) => there,
-        Err(e) => {
-            // Nothing was passed on yet: the caller is told it is busy, never left with a reset.
-            drop(b);
-            refuse(a2, 503, BUSY);
-            return Err(e);
-        }
-    };
-    copy(b, a2);
-    let _ = there.join();
-    Ok(())
-}
-
-fn copy(mut from: TcpStream, mut to: TcpStream) {
-    let mut buf = [0u8; 16 * 1024];
-    loop {
-        match from.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                if to.write_all(&buf[..n]).is_err() {
-                    break;
-                }
-            }
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(_) => break,
-        }
-    }
-    let _ = to.shutdown(Shutdown::Write);
-    let _ = from.shutdown(Shutdown::Read);
-}
-
 /// A loopback port nobody holds now, for the host to listen on.
 pub fn spare_port() -> std::io::Result<u16> {
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
@@ -533,6 +505,47 @@ pub fn spare_port() -> std::io::Result<u16> {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    /// Held by the tests that open thousands of connections, so no two of them share the machine's ephemeral ports
+    /// (`AddrNotAvailable`) or starve the tests beside them.
+    static HEAVY: Mutex<()> = Mutex::new(());
+
+    fn heavy() -> std::sync::MutexGuard<'static, ()> {
+        HEAVY.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether the tests that open thousands of connections run: only where `KEHIKKO_LOAD_TESTS` is set (CI's `rust`
+    /// job). On a person's Mac they once ran out of local ports for every program (2026-12-16 10:50: 29201 connections
+    /// in TIME_WAIT, three runs back to back), so a plain `cargo test` skips them and says so.
+    fn load_tests(name: &str) -> bool {
+        let on = std::env::var("KEHIKKO_LOAD_TESTS").is_ok();
+        if !on {
+            eprintln!("{name}: skipped, a load test (set KEHIKKO_LOAD_TESTS=1 to run it; CI does)");
+        }
+        on
+    }
+
+    /// Closed with a reset, not a FIN: the test's own end of a connection leaves no TIME_WAIT holding a local port.
+    fn reset_on_close(c: &TcpStream) {
+        use std::os::fd::AsRawFd;
+        let linger = libc::linger { l_onoff: 1, l_linger: 0 };
+        unsafe {
+            libc::setsockopt(c.as_raw_fd(), libc::SOL_SOCKET, libc::SO_LINGER, &linger as *const _ as *const libc::c_void, std::mem::size_of::<libc::linger>() as libc::socklen_t);
+        }
+    }
+
+    /// Runs the test named `name` alone in a child process of this test binary, with `flag` set there, and fails with
+    /// what it said when it fails. The child is where the test's own work runs; the parent only waits.
+    fn in_a_child(name: &str, flag: &str) {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture", "--test-threads", "1"])
+            .env(flag, "1")
+            .output()
+            .unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+    }
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("kehikko-front-{}-{name}", std::process::id()));
@@ -558,6 +571,32 @@ mod tests {
             }
         });
         (port, rx)
+    }
+
+    /// A stand-in host for the load tests: echoes what each connection sends, every connection a task on ONE thread, so
+    /// the test process gains no thread per connection (a thread each ran a CI runner out of threads at 2000).
+    fn echo_host() -> u16 {
+        let host = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let port = host.local_addr().unwrap().port();
+        host.set_nonblocking(true).unwrap();
+        std::thread::spawn(move || {
+            let io = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            io.block_on(async move {
+                let host = tokio::net::TcpListener::from_std(host).unwrap();
+                loop {
+                    let Ok((mut s, _)) = host.accept().await else { continue };
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 64];
+                        while let Ok(n) = s.read(&mut buf).await {
+                            if n == 0 || s.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+            });
+        });
+        port
     }
 
     #[test]
@@ -632,7 +671,12 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
             let (c, _) = listener.accept().unwrap();
-            refuse(c, 503, "Kehikot is restarting and did not come back within 30 seconds. Nothing was done; try again in a moment.");
+            let io = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            io.block_on(async move {
+                c.set_nonblocking(true).unwrap();
+                let c = tokio::net::TcpStream::from_std(c).unwrap();
+                refuse(c, 503, "Kehikot is restarting and did not come back within 30 seconds. Nothing was done; try again in a moment.").await;
+            });
         });
         let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
         c.write_all(&vec![b'a'; 20_000]).unwrap();
@@ -687,12 +731,16 @@ mod tests {
     /// reset, whatever runs out (threads: two per connection here, three with the stand-in host; file descriptors).
     #[test]
     fn two_thousand_held_and_a_storm_never_reset() {
+        if !load_tests("two_thousand_held_and_a_storm_never_reset") {
+            return;
+        }
+        let _heavy = heavy();
         raise_file_limit();
         let public = spare_port().unwrap();
         let said = Arc::new(Mutex::new(Vec::<String>::new()));
         let into = said.clone();
         let front = Front::open_saying(public, &scratch("load"), move |line| into.lock().unwrap().push(line.to_string())).unwrap();
-        let (inner, _told) = host(front.clone());
+        let inner = echo_host();
         front.up(inner);
         let outcome = |c: &mut TcpStream| -> &'static str {
             c.set_read_timeout(Some(Duration::from_secs(40))).unwrap();
@@ -713,6 +761,7 @@ mod tests {
         for _ in 0..2000 {
             match TcpStream::connect(("127.0.0.1", public)) {
                 Ok(mut c) => {
+                    reset_on_close(&c);
                     *counts.entry(outcome(&mut c)).or_default() += 1;
                     held.push(c);
                 }
@@ -726,6 +775,7 @@ mod tests {
                     for _ in 0..40 {
                         let one = match TcpStream::connect(("127.0.0.1", public)) {
                             Ok(mut c) => {
+                                reset_on_close(&c);
                                 c.set_read_timeout(Some(Duration::from_secs(40))).unwrap();
                                 if c.write_all(b"y").is_err() {
                                     "reset"
@@ -760,6 +810,85 @@ mod tests {
         assert!(counts.get("passed").copied().unwrap_or(0) >= 2000, "{counts:?}");
     }
 
+    /// The front's threads do not grow with what it holds: 2000 connections held open through it, and a reconnect storm
+    /// of 1000 more, add no thread to the process. The stand-in host here is a task on one thread too, so every thread
+    /// the process gains would be the front's. Before, the front made two threads per connection (#3088: 1178 threads
+    /// for about 1150 connections).
+    #[test]
+    fn threads_do_not_grow_with_connections() {
+        const CHILD: &str = "KEHIKKO_FRONT_THREADS_CHILD";
+        if std::env::var(CHILD).is_err() {
+            if !load_tests("threads_do_not_grow_with_connections") {
+                return;
+            }
+            let _heavy = heavy();
+            return in_a_child("front::tests::threads_do_not_grow_with_connections", CHILD);
+        }
+        raise_file_limit();
+        let host_port = echo_host();
+        let public = spare_port().unwrap();
+        let front = Front::open_saying(public, &scratch("threads").join("records.sock"), |_| {}).unwrap();
+        front.up(host_port);
+        // Settled: the runtime's threads are up once something ran on it.
+        let mut warm = TcpStream::connect(("127.0.0.1", public)).unwrap();
+        warm.write_all(b"w").unwrap();
+        let mut b = [0u8; 1];
+        warm.read_exact(&mut b).unwrap();
+        let before = threads();
+        let mut held = Vec::new();
+        for _ in 0..2000 {
+            let mut c = TcpStream::connect(("127.0.0.1", public)).unwrap();
+            reset_on_close(&c);
+            c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            c.write_all(b"x").unwrap();
+            c.read_exact(&mut b).unwrap();
+            assert_eq!(&b, b"x");
+            held.push(c);
+        }
+        let holding = threads();
+        // The storm: 1000 more from 20 threads at once, each passed on and closed.
+        let storm: Vec<_> = (0..20)
+            .map(|_| {
+                std::thread::spawn(move || {
+                    for _ in 0..50 {
+                        let mut c = TcpStream::connect(("127.0.0.1", public)).unwrap();
+                        reset_on_close(&c);
+                        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                        c.write_all(b"y").unwrap();
+                        let mut b = [0u8; 1];
+                        c.read_exact(&mut b).unwrap();
+                        assert_eq!(&b, b"y");
+                    }
+                })
+            })
+            .collect();
+        let during = threads();
+        for one in storm {
+            one.join().unwrap();
+        }
+        let until = Instant::now() + Duration::from_secs(10);
+        while front.open.load(Ordering::SeqCst) != 2001 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(front.open.load(Ordering::SeqCst), 2001, "the storm's connections are given back, the held ones kept");
+        // 20 storm threads of the test's own at most; the front adds none.
+        assert!(holding <= before + 2, "2000 held: {before} threads before, {holding} holding");
+        assert!(during <= before + 20 + 2, "the storm: {before} before, {during} during");
+        drop(held);
+    }
+
+    /// This process's threads, as the kernel counts them (no process spawned: the load tests beside it hold most of
+    /// the file descriptors a `ps` would need).
+    fn threads() -> usize {
+        unsafe {
+            let mut info: libc::proc_taskinfo = std::mem::zeroed();
+            let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+            let got = libc::proc_pidinfo(std::process::id() as libc::c_int, libc::PROC_PIDTASKINFO, 0, &mut info as *mut _ as *mut libc::c_void, size);
+            assert_eq!(got, size, "proc_pidinfo");
+            info.pti_threadnum as usize
+        }
+    }
+
     /// The test process holds every end itself (caller, front, stand-in host): it needs more than the default.
     fn raise_file_limit() {
         unsafe {
@@ -777,14 +906,11 @@ mod tests {
     fn a_low_open_files_limit_refuses_no_caller() {
         const CHILD: &str = "KEHIKKO_FRONT_LOW_LIMIT_CHILD";
         if std::env::var(CHILD).is_err() {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "front::tests::a_low_open_files_limit_refuses_no_caller", "--nocapture", "--test-threads", "1"])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            assert!(out.status.success() && said.contains("1 passed"), "{said}");
-            return;
+            if !load_tests("a_low_open_files_limit_refuses_no_caller") {
+                return;
+            }
+            let _heavy = heavy();
+            return in_a_child("front::tests::a_low_open_files_limit_refuses_no_caller", CHILD);
         }
         unsafe {
             let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
@@ -816,6 +942,7 @@ mod tests {
         let mut held = Vec::new();
         for _ in 0..300 {
             let mut c = TcpStream::connect(("127.0.0.1", public)).unwrap();
+            reset_on_close(&c);
             c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
             let mut one = [0u8; 1];
             c.read_exact(&mut one).unwrap();
@@ -837,11 +964,10 @@ mod tests {
         let (done, finished) = std::sync::mpsc::channel();
         for _ in 0..64 {
             let done = done.clone();
-            passed(&front, move || {
+            passed(&front, async move {
                 let _said = Said(done);
                 panic!("a pass that panics");
-            })
-            .unwrap();
+            });
         }
         for _ in 0..64 {
             finished.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -864,7 +990,8 @@ mod tests {
 
     #[test]
     fn a_hold_that_runs_out_gives_up() {
-        assert!(reach(|| 0, Duration::from_millis(250)).is_none());
+        let io = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        assert!(io.block_on(reach(|| 0, Duration::from_millis(250))).is_none());
     }
 
     #[test]
