@@ -188,7 +188,9 @@ impl Front {
     /// reaches `::1` first on macOS, and a front on one of them would leave the
     /// other to whatever else takes it.
     pub fn open(port: u16, socket: &Path) -> std::io::Result<Arc<Front>> {
-        Front::open_saying(port, socket, |line| crate::applog::say(crate::applog::Why::Front, line))
+        let say = |line: &str| crate::applog::say(crate::applog::Why::Front, line);
+        say(&open_files_said(raise_open_files()));
+        Front::open_saying(port, socket, say)
     }
 
     /// `open`, saying what it could not pass on with `say` (a test listens).
@@ -244,6 +246,63 @@ impl Front {
     }
 }
 
+/// How many files the front may hold open at once, at most, whatever the system allows: two per connection it passes on,
+/// so 32768 is 16384 connections, four times `MOST`.
+pub const OPEN_FILES_WANTED: u64 = 32_768;
+
+/// The soft limit on open files, raised as far towards `OPEN_FILES_WANTED` as the hard limit and the system allow: the
+/// limit before and after, or the error. An app started by launchd gets a soft limit of 256 (`launchctl limit maxfiles`)
+/// whatever the hard limit is, and nothing raised it: past it, every connection the front took failed with
+/// `Too many open files`, and every caller was refused for as long as that lasted (2026-12-16, 10:28).
+pub fn raise_open_files() -> Result<(u64, u64), String> {
+    unsafe {
+        let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let before = limit.rlim_cur;
+        let mut want = OPEN_FILES_WANTED.min(limit.rlim_max).min(per_process_most().unwrap_or(OPEN_FILES_WANTED));
+        if want <= before {
+            return Ok((before, before));
+        }
+        /* macOS refuses a soft limit above what it allows a process (`kern.maxfilesperproc`), and some versions above
+           OPEN_MAX (10240): tried lower until one is taken. */
+        loop {
+            limit.rlim_cur = want;
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) == 0 {
+                return Ok((before, want));
+            }
+            if want <= before.max(1024) {
+                return Err(format!("stayed at {before}: {}", std::io::Error::last_os_error()));
+            }
+            want /= 2;
+        }
+    }
+}
+
+/// `kern.maxfilesperproc`, on macOS.
+fn per_process_most() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        let mut value: libc::c_int = 0;
+        let mut size = std::mem::size_of::<libc::c_int>();
+        let name = b"kern.maxfilesperproc\0";
+        if libc::sysctlbyname(name.as_ptr() as *const libc::c_char, &mut value as *mut _ as *mut libc::c_void, &mut size, std::ptr::null_mut(), 0) == 0 && value > 0 {
+            return Some(value as u64);
+        }
+    }
+    None
+}
+
+/// The line `app.log` gets about the limit when the front starts.
+pub fn open_files_said(raised: Result<(u64, u64), String>) -> String {
+    match raised {
+        Ok((before, after)) if after > before => format!("open files: limit raised from {before} to {after}"),
+        Ok((_, after)) => format!("open files: limit {after}"),
+        Err(e) => format!("open files: the limit could not be raised ({e})"),
+    }
+}
+
 fn bind_records(socket: &Path) -> std::io::Result<UnixListener> {
     if let Some(dir) = socket.parent() {
         std::fs::create_dir_all(dir)?;
@@ -293,24 +352,44 @@ fn accept(front: Arc<Front>, listener: TcpListener) {
             }
             continue;
         }
-        front.open.fetch_add(1, Ordering::SeqCst);
-        let passing = front.clone();
         let Ok(again) = client.try_clone() else {
-            front.open.fetch_sub(1, Ordering::SeqCst);
             front.notes.note("could not hold the connection", "");
             continue;
         };
-        let made = thread("front-pass", move || {
-            pass_on(&passing, client);
-            passing.open.fetch_sub(1, Ordering::SeqCst);
-        });
-        if let Err(e) = made {
-            // The closure (and its count) never ran: undone here, and the caller told, never reset.
-            front.open.fetch_sub(1, Ordering::SeqCst);
+        let passing = front.clone();
+        if let Err(e) = passed(&front, move || pass_on(&passing, client)) {
+            // The work never ran, and its slot was given back with it: the caller is told, never reset.
             front.notes.note("no thread for a connection", &e.to_string());
             refuse(again, 503, BUSY);
         }
     }
+}
+
+/// One connection's place in `open`, given back when it is dropped: when its work returns, when it panics, and when its
+/// thread could not be made. A count given back by a statement after the work was skipped by a panic, and every
+/// panic then held a place for good, until `open` reached `MOST` and every caller was told Kehikot is busy.
+struct Slot(Arc<Front>);
+
+impl Slot {
+    fn take(front: &Arc<Front>) -> Slot {
+        front.open.fetch_add(1, Ordering::SeqCst);
+        Slot(front.clone())
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.open.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// `work` for one connection, on a thread of its own, holding a slot in `open` for as long as it runs, whatever way it ends.
+fn passed(front: &Arc<Front>, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    let slot = Slot::take(front);
+    thread("front-pass", move || {
+        let _slot = slot;
+        work();
+    })
 }
 
 /// What a caller is told when the front cannot take its connection now.
@@ -689,6 +768,97 @@ mod tests {
                 limit.rlim_cur = limit.rlim_max.min(32_768);
                 let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
             }
+        }
+    }
+
+    /// A front started under a soft limit of 128 open files passes 300 connections at once on, refusing none: it raises
+    /// its own limit when it starts. In a child process of the test binary, so the low limit is never this one's.
+    #[test]
+    fn a_low_open_files_limit_refuses_no_caller() {
+        const CHILD: &str = "KEHIKKO_FRONT_LOW_LIMIT_CHILD";
+        if std::env::var(CHILD).is_err() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "front::tests::a_low_open_files_limit_refuses_no_caller", "--nocapture", "--test-threads", "1"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        unsafe {
+            let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit);
+            limit.rlim_cur = 128;
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+        }
+        let raised = raise_open_files();
+        let (_, after) = raised.clone().unwrap();
+        assert!(after >= 2048, "{}", open_files_said(raised));
+        // A stand-in host that answers each connection with one byte and holds it open.
+        let host = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let host_port = host.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in host.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let _ = stream.write_all(b"!");
+                    let mut sink = [0u8; 64];
+                    while matches!(stream.read(&mut sink), Ok(n) if n > 0) {}
+                });
+            }
+        });
+        let said = Arc::new(Mutex::new(Vec::<String>::new()));
+        let heard = said.clone();
+        let public = spare_port().unwrap();
+        let front = Front::open_saying(public, &scratch("low-limit").join("records.sock"), move |line| heard.lock().unwrap().push(line.to_string())).unwrap();
+        front.up(host_port);
+        let mut held = Vec::new();
+        for _ in 0..300 {
+            let mut c = TcpStream::connect(("127.0.0.1", public)).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut one = [0u8; 1];
+            c.read_exact(&mut one).unwrap();
+            assert_eq!(&one, b"!", "passed on to the host");
+            held.push(c);
+        }
+        front.notes.flush();
+        assert!(said.lock().unwrap().is_empty(), "nothing refused: {:?}", said.lock().unwrap());
+    }
+
+    /// A pass thread that panics gives its slot back: `open` is 0 again once they are gone, and the front still takes
+    /// connections. Before, the count was given back by a line after the work, which a panic skipped.
+    #[test]
+    fn a_pass_that_panics_gives_its_slot_back() {
+        let front = Front::open_saying(spare_port().unwrap(), &scratch("panics").join("records.sock"), |_| {}).unwrap();
+        front.set_most(16);
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let (done, finished) = std::sync::mpsc::channel();
+        for _ in 0..64 {
+            let done = done.clone();
+            passed(&front, move || {
+                let _said = Said(done);
+                panic!("a pass that panics");
+            })
+            .unwrap();
+        }
+        for _ in 0..64 {
+            finished.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        let until = Instant::now() + Duration::from_secs(5);
+        while front.open.load(Ordering::SeqCst) != 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::panic::set_hook(hook);
+        assert_eq!(front.open.load(Ordering::SeqCst), 0, "64 panics, most 16: every slot given back");
+    }
+
+    /// Says it is done when dropped, which a panic does as it unwinds.
+    struct Said(std::sync::mpsc::Sender<()>);
+    impl Drop for Said {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
         }
     }
 
