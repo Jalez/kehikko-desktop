@@ -84,6 +84,18 @@ jobs:
         with:
           mode: warn
 
+      # The host is pinned first: a module may not pin a protocol above the one
+      # Jalez/kehikko's main pins. The app is built from that main, so a pin
+      # above it holds the module's release for a host pin nobody has made (22
+      # releases waited on 2.183.0 while the host pinned 2.181.2). This one
+      # FAILS; the step above only says the release waits for the app. A host
+      # that cannot be read is a warning and a pass.
+      - name: The host's main already pins the module's protocol
+        if: github.event_name == 'pull_request' && matrix.os == fromJSON(inputs.runners)[0]
+        uses: Jalez/kehikko-desktop/.github/actions/protocol-order@main
+        with:
+          mode: host
+
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ inputs.bun-version }}

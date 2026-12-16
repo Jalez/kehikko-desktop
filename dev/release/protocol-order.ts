@@ -11,6 +11,8 @@
  *                                         #   held=true; release-held-modules.yml re-runs it once the app ships
  *   bun protocol-order.ts --mode refuse   # a tag pushed by hand: exit 1 on a pin ahead of the app
  *   bun protocol-order.ts --mode warn     # module-ci.yml: say the release will wait, never fail
+ *   bun protocol-order.ts --mode host     # module-ci.yml: FAIL a pin above the one Jalez/kehikko's main pins:
+ *                                         #   the host is pinned first, or the release waits for nothing
  *
  * Run in the module's checkout (reads package.json, and node_modules when
  * installed). GH_TOKEN reads GitHub. The pure parts (`parsePin`, `decide`,
@@ -131,6 +133,36 @@ export async function appProtocol(get: Get, desktopRepo = DESKTOP_REPO, hostRepo
   return { ok: true, app: { release: versionText(version), protocol: found.version } }
 }
 
+/**
+ * The protocol the host's `main` pins: the next app is built from it. A module
+ * pin above it waits for a host pin that nobody has made yet, so the release
+ * order has nothing to wait FOR (`--mode host` refuses it in module-ci).
+ */
+export async function hostProtocol(get: Get, hostRepo = HOST_REPO, ref = 'main'): Promise<Read> {
+  let pkg: string
+  try {
+    pkg = await get(`repos/${hostRepo}/contents/package.json?ref=${ref}`, true)
+  } catch (error) {
+    return { ok: false, why: `could not read ${hostRepo}@${ref}: ${(error as Error).message}` }
+  }
+  const found = await resolvePin(parsePin(pinSpec(pkg)), get)
+  return found.ok ? found : { ok: false, why: `${hostRepo}@${ref}: ${found.why}` }
+}
+
+/** Pin newer than the host's main → refuse; equal or older → pass; either unreadable → warn and pass. */
+export function decideHost(module: Read, host: Read, hostRepo = HOST_REPO): Decision {
+  if (!module.ok) return { action: 'warn', message: `Host pin not checked: ${module.why}.` }
+  if (!host.ok) return { action: 'warn', message: `Host pin not checked: ${host.why}.` }
+  if (compareVersions(parseVersion(module.version) as Version, parseVersion(host.version) as Version) > 0) {
+    return {
+      action: 'refuse',
+      message: `This module pins protocol ${module.version}, above the ${host.version} that ${hostRepo}'s main pins. The next app is built from that main, so this module's release would wait for a host pin nobody has made. Pin ${hostRepo} to ${module.version} or later first (one PR there), then re-run this check.`,
+      needs: module.version,
+    }
+  }
+  return { action: 'pass', message: `Protocol ${module.version} is within what ${hostRepo}'s main pins (${host.version}).` }
+}
+
 export type Decision = { action: 'pass' | 'warn' | 'refuse'; message: string; needs?: string; app?: App }
 
 /** Pin newer than the app → refuse; equal or older → pass; either unreadable → warn and pass. */
@@ -175,7 +207,7 @@ export function githubGet(token: string | undefined, options: { fetch?: typeof f
   }
 }
 
-export type Mode = 'hold' | 'refuse' | 'warn'
+export type Mode = 'hold' | 'refuse' | 'warn' | 'host'
 
 export interface Said {
   /** Lines for the log (workflow commands included). */
@@ -200,7 +232,7 @@ export function say(decision: Decision, mode: Mode): Said {
   const needs = decision.needs ?? '?'
   const app = decision.app
   const has = app ? ` (the newest, v${app.release}, speaks ${app.protocol})` : ''
-  if (mode === 'refuse') return { lines: [`::error file=package.json::${decision.message}`], summary: [], outputs: ['held=false'], exit: 1 }
+  if (mode === 'refuse' || mode === 'host') return { lines: [`::error file=package.json::${decision.message}`], summary: [], outputs: ['held=false'], exit: 1 }
   if (mode === 'warn') {
     const line = `Will release after a Kehikot app that speaks protocol ${needs} is out${has}. Merging is fine: the release waits for that app and goes out by itself.`
     return { lines: [`::warning file=package.json::${line}`], summary: [], outputs: ['held=false'], exit: 0 }
@@ -216,13 +248,16 @@ function read(path: string): string | null {
 if (import.meta.main) {
   const i = process.argv.indexOf('--mode')
   const asked = i >= 0 ? process.argv[i + 1] : 'refuse'
-  const mode: Mode = asked === 'hold' || asked === 'warn' ? asked : 'refuse'
+  const mode: Mode = asked === 'hold' || asked === 'warn' || asked === 'host' ? asked : 'refuse'
   const dir = process.cwd()
   const get = githubGet(process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN)
   const module = await readPin({ pkg: read(join(dir, 'package.json')), installed: read(join(dir, 'node_modules', PROTOCOL_PACKAGE, 'package.json')), get })
-  // The app is only asked when there is a pin to compare it with.
-  const app: AppRead = module.ok ? await appProtocol(get) : { ok: false, why: 'no module pin' }
-  const said = say(decide(module, app), mode)
+  // The app (or the host's main) is only asked when there is a pin to compare it with.
+  const decision =
+    mode === 'host'
+      ? decideHost(module, module.ok ? await hostProtocol(get) : { ok: false, why: 'no module pin' })
+      : decide(module, module.ok ? await appProtocol(get) : { ok: false, why: 'no module pin' })
+  const said = say(decision, mode)
   for (const line of said.lines) console.log(line)
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, said.outputs.map((o) => `${o}\n`).join(''))
   if (process.env.GITHUB_STEP_SUMMARY && said.summary.length) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${said.summary.join('\n')}\n`)
