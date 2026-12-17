@@ -72,6 +72,17 @@ const RETRY: Duration = Duration::from_millis(100);
 /// but told in HTTP that Kehikot is busy, and when to try again (`busy`).
 pub const MOST: usize = 4096;
 
+/// The most connections that may wait in the host's accept queue at once. macOS holds 128 (`kern.ipc.somaxconn`) and
+/// RESETS what comes past it: a restarted host whose event loop was held for 300 ms while 69 agent sessions reconnected
+/// their 1373 doors reset all but 128 at a time, and a session whose `tools/list` was among them lost the door's tools
+/// until the person typed `/mcp reconnect` (host issue 801, 2026-12-17). The rest wait here, where nothing is lost.
+/// Below 128, so what reaches the host past the front (the shell's own looks, a probe) still fits.
+pub const QUEUED_MOST: usize = 96;
+
+/// So many connections made and not known to be taken: the host is asked whether it took them (`prove`). Half of
+/// `QUEUED_MOST`, so with a host that answers no connection ever waits for it.
+const PROVE_AT: usize = QUEUED_MOST / 2;
+
 /// The threads that carry every connection the front passes on, however many are open.
 pub const IO_THREADS: usize = 2;
 
@@ -178,8 +189,72 @@ pub fn answer(records: &Records, asked: &str) -> String {
     }
 }
 
+/// What may be waiting in the host's accept queue. A place is taken before a connection to the host is made and given
+/// back when it could not be made, or when the host is known to have taken it: nothing tells a client that its
+/// connection was accepted, but the queue is first in, first out, so an answer to a request made after it does (`prove`).
+/// Nothing a caller sent is ever sent twice.
+struct Queue {
+    places: tokio::sync::Semaphore,
+    made: Mutex<Made>,
+}
+
+#[derive(Default)]
+struct Made {
+    /// Connections made and not known to be taken.
+    waiting: usize,
+    /// Which host they wait at: one more at every `up`, so an answer from the one before settles nothing.
+    host: u64,
+    /// A `prove` runs.
+    proving: bool,
+}
+
+impl Queue {
+    fn new() -> Queue {
+        Queue { places: tokio::sync::Semaphore::new(QUEUED_MOST), made: Mutex::new(Made::default()) }
+    }
+
+    fn made(&self) -> std::sync::MutexGuard<'_, Made> {
+        self.made.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A new host listens: nothing waits at it yet.
+    fn fresh(&self) {
+        let mut made = self.made();
+        made.host += 1;
+        self.places.add_permits(std::mem::take(&mut made.waiting));
+    }
+
+    /// A connection was made, keeping its place. Whether it is time to ask the host, and nobody does.
+    fn add(&self) -> bool {
+        let mut made = self.made();
+        made.waiting += 1;
+        let ask = made.waiting >= PROVE_AT && !made.proving;
+        made.proving |= ask;
+        ask
+    }
+
+    /// What waits now, for a `prove` to settle: the host, and how many. None, and the proving is over, when few do.
+    fn due(&self) -> Option<(u64, usize)> {
+        let mut made = self.made();
+        made.proving = made.waiting >= PROVE_AT;
+        made.proving.then_some((made.host, made.waiting))
+    }
+
+    /// The host `host` took `n` of what waited.
+    fn taken(&self, host: u64, n: usize) {
+        let mut made = self.made();
+        if made.host == host {
+            made.waiting -= n;
+            self.places.add_permits(n);
+        }
+    }
+}
+
 /// The public port, held.
 pub struct Front {
+    /// The port held.
+    public: u16,
+    queue: Queue,
     /// Where the host listens now; 0 while none does.
     backend: AtomicU16,
     pub records: Records,
@@ -216,6 +291,8 @@ impl Front {
             listeners.push(tokio::net::TcpListener::from_std(listener)?);
         }
         let front = Arc::new(Front {
+            public: port,
+            queue: Queue::new(),
             backend: AtomicU16::new(0),
             records: Records::default(),
             open: AtomicUsize::new(0),
@@ -245,6 +322,7 @@ impl Front {
 
     /// The host listens on `port` now: held connections go to it.
     pub fn up(&self, port: u16) {
+        self.queue.fresh();
         self.backend.store(port, Ordering::SeqCst);
     }
 
@@ -402,15 +480,26 @@ fn passed(front: &Arc<Front>, work: impl std::future::Future<Output = ()> + Send
 /// What a caller is told when the front cannot take its connection now.
 const BUSY: &str = "Kehikot is busy: too many connections are open. Nothing was done; try again in a moment.";
 
-/// Reach the host for one connection: at once when it answers, else held up to
-/// `hold` while none does. None when it did not come.
-pub async fn reach(backend: impl Fn() -> u16, hold: Duration) -> Option<tokio::net::TcpStream> {
+/// Connect to the host at `port`, at most 500 ms.
+async fn dial(port: u16) -> Option<tokio::net::TcpStream> {
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    tokio::time::timeout(Duration::from_millis(500), tokio::net::TcpStream::connect(addr)).await.ok()?.ok()
+}
+
+/// Reach the host for one connection: at once when it answers and has room in its accept queue, else held up to
+/// `hold`. None when neither came.
+async fn reach(front: &Arc<Front>, hold: Duration) -> Option<tokio::net::TcpStream> {
     let until = Instant::now() + hold;
     loop {
-        let port = backend();
-        if port != 0 {
-            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-            if let Ok(Ok(up)) = tokio::time::timeout(Duration::from_millis(500), tokio::net::TcpStream::connect(addr)).await {
+        if front.backend() != 0 {
+            let place = tokio::time::timeout(until.saturating_duration_since(Instant::now()), front.queue.places.acquire()).await.ok()?.ok()?;
+            // Read once the place is had: the host may have gone, or another come, while waiting for it.
+            let port = front.backend();
+            if let Some(up) = if port == 0 { None } else { dial(port).await } {
+                place.forget();
+                if front.queue.add() {
+                    tokio::spawn(prove(front.clone()));
+                }
                 return Some(up);
             }
         }
@@ -421,12 +510,33 @@ pub async fn reach(backend: impl Fn() -> u16, hold: Duration) -> Option<tokio::n
     }
 }
 
-async fn pass_on(front: &Front, mut client: tokio::net::TcpStream) {
+/// Ask the host for its health behind the connections that wait, and give their places back when it answers: it took
+/// them first. Again while enough wait; a host that is gone is tried until another is up (`Queue::fresh`).
+async fn prove(front: Arc<Front>) {
+    while let Some((host, n)) = front.queue.due() {
+        let port = front.backend();
+        if port != 0 && tokio::time::timeout(HOLD, answers(port, front.public)).await.unwrap_or(false) {
+            front.queue.taken(host, n);
+        } else {
+            tokio::time::sleep(RETRY).await;
+        }
+    }
+}
+
+/// Whether the host at `port` answers a request with anything at all.
+async fn answers(port: u16, public: u16) -> bool {
+    let Some(mut asked) = dial(port).await else { return false };
+    let request = format!("GET /host/health HTTP/1.0\r\nHost: 127.0.0.1:{public}\r\nConnection: close\r\n\r\n");
+    let mut first = [0u8; 1];
+    asked.write_all(request.as_bytes()).await.is_ok() && matches!(asked.read(&mut first).await, Ok(n) if n > 0)
+}
+
+async fn pass_on(front: &Arc<Front>, mut client: tokio::net::TcpStream) {
     let Ok(caller) = client.peer_addr().map(|a| a.port()) else {
         front.notes.note("caller gone before it was passed on", "");
         return;
     };
-    let Some(mut up) = reach(|| front.backend(), HOLD).await else {
+    let Some(mut up) = reach(front, HOLD).await else {
         front.notes.note(if front.backend() == 0 { "held 30 s, no host (restarting)" } else { "held 30 s, the host did not take it" }, "");
         // Nothing came: the caller is told so, in HTTP, with when to try again —
         // never a bare close, which a client reads as a reset (#795).
@@ -990,8 +1100,8 @@ mod tests {
 
     #[test]
     fn a_hold_that_runs_out_gives_up() {
-        let io = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        assert!(io.block_on(reach(|| 0, Duration::from_millis(250))).is_none());
+        let front = Front::open_saying(spare_port().unwrap(), &scratch("hold-out"), |_| {}).unwrap();
+        assert!(front.io.block_on(reach(&front, Duration::from_millis(250))).is_none());
     }
 
     #[test]
@@ -1082,6 +1192,55 @@ mod tests {
         let _ = host.kill();
         let _ = host.wait();
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// A host whose event loop is held while every agent session reconnects at once (host issue 801): no more
+    /// connections may wait in its accept queue than the queue holds, and every caller is answered.
+    #[test]
+    fn a_burst_waits_in_the_front_not_in_the_hosts_accept_queue() {
+        const CALLERS: usize = 400;
+        let public = spare_port().unwrap();
+        let front = Front::open_saying(public, &scratch("burst"), |_| {}).unwrap();
+        let host = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        // As long a queue as the system gives, so what piles up is seen where it would not be reset (Linux).
+        unsafe {
+            use std::os::fd::AsRawFd;
+            libc::listen(host.as_raw_fd(), 4096);
+        }
+        front.up(host.local_addr().unwrap().port());
+        let callers: Vec<_> = (0..CALLERS)
+            .map(|_| {
+                std::thread::spawn(move || {
+                    let mut c = TcpStream::connect(("127.0.0.1", public)).ok()?;
+                    c.set_read_timeout(Some(Duration::from_secs(20))).ok()?;
+                    c.write_all(b"GET / HTTP/1.1\r\n\r\n").ok()?;
+                    let mut said = String::new();
+                    c.read_to_string(&mut said).ok()?;
+                    said.starts_with("HTTP/1.1 200").then_some(())
+                })
+            })
+            .collect();
+        host.set_nonblocking(true).unwrap();
+        let mut most = 0;
+        let until = Instant::now() + Duration::from_secs(20);
+        while callers.iter().any(|c| !c.is_finished()) && Instant::now() < until {
+            // The loop is held, then everything that waits is taken at once, as Bun does.
+            std::thread::sleep(Duration::from_millis(300));
+            let mut taken = Vec::new();
+            while let Ok((c, _)) = host.accept() {
+                taken.push(c);
+            }
+            most = most.max(taken.len());
+            for mut c in taken {
+                c.set_nonblocking(false).unwrap();
+                let _ = c.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut asked = [0u8; 1024];
+                let _ = c.read(&mut asked);
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nok");
+            }
+        }
+        let answered = callers.into_iter().filter_map(|c| c.join().unwrap()).count();
+        assert_eq!((answered, most <= 128), (CALLERS, true), "answered, and at most 128 waited at once ({most})");
     }
 
     #[test]
