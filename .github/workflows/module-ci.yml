@@ -73,6 +73,16 @@ jobs:
         with:
           only-new: "true"
 
+      # A path that names a person's home or another project's folder, in the
+      # pull request's title, description, commit messages or added lines: all
+      # public (actions/public-text). A warning only, whatever happens in it.
+      # To make it fail: `fail: "true"`, and no continue-on-error.
+      - name: The public text names no path of somebody's computer (warning only)
+        if: github.event_name == 'pull_request' && matrix.os == fromJSON(inputs.runners)[0]
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: Jalez/kehikko-desktop/.github/actions/public-text@main
+
       # Release order, as a warning only: the app may be released before this
       # pull request merges. It says the release will wait for the app; the
       # release then holds, green, and goes out by itself once the app is out

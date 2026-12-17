@@ -1,0 +1,40 @@
+# Say where a pull request's public text has a path that names a person's home
+# or another project's folder on their computer: the title, the description, the
+# commit messages and the added lines. By shape, never by a list of names, and
+# never repeating what it found (dev/release/public-text.ts, tested beside it;
+# dev/release/public-text.sh is how it is run).
+#
+# A warning unless `fail` is true, and what it cannot read is always a warning.
+# The caller also says `continue-on-error: true`, for what runs before the
+# script (setting up bun), and a `timeout-minutes`.
+#
+# It needs no checkout and reads the text from the event file, so the text is
+# never in a run line. `contents: read` is enough, in a private repository and
+# for a fork's pull request too.
+#
+# It runs AFTER the text is public, and a project's bare name with no path
+# passes. A workflow that does not listen to `edited` does not see an edit.
+name: No path of somebody's computer
+description: Warn when a pull request's title, description, commit messages or added lines name a person's home or another project's folder.
+
+inputs:
+  fail:
+    description: "true: a path that is found fails the step instead of warning."
+    default: "false"
+  token:
+    description: The token that reads the repository's commits.
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: 1.4.4
+
+    - name: Read it
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.token }}
+        FAIL: ${{ inputs.fail }}
+      run: bash "$GITHUB_ACTION_PATH/../../../dev/release/public-text.sh"

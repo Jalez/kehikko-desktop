@@ -97,6 +97,16 @@ Nobody bumps the version, writes the notes file or tags by hand.
 - A hand release still works: commit `notes/<v>.md` and push an annotated
   `v<v>` tag as the owner. Do not do this while `auto-release` is running.
 
+## Public text
+
+Our repositories are public, and so is every word of a pull request. No path of
+a person's home and no name or folder of their other projects goes in one, in a
+commit or in a file: say "an npm app". `.github/actions/public-text`
+(`dev/release/public-text.ts`, run by `public-text.sh`) warns of the paths, by
+shape, in `checks.yml` here and in `module-ci.yml` for every module. It only
+warns, whatever goes wrong in it, because `module-ci.yml@main` is every module's
+CI at once. It runs after the text is public, and a bare name passes it.
+
 ## Release notes
 
 "What's new" a person reads on the release page and in the app's release-notes
