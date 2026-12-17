@@ -7,6 +7,7 @@
  */
 
 import { bumpFor, largestKind, parseVersion, SEMVER_RULE, type Version, versionText } from './protocol/src/release-notes.ts'
+import type { ReleaseRuns } from './release-runs'
 
 /* Versions and the version rule are the protocol's (`protocol/`, copied from its tag by `protocol/sync.sh`). */
 export { parseVersion, SEMVER_RULE, type Version, versionText }
@@ -309,15 +310,22 @@ export type Baseline =
  * Where the next app release starts from: the highest `vX.Y.Z` tag, which must
  * have a PUBLISHED release saying which host commit it was built from. A tag
  * whose release is a draft or missing is either still building (`wait`, when a
- * release run is in progress) or failed, which a person has to look at.
+ * release run is under way; `release-runs.ts` says which) or failed, which a
+ * person has to look at. Deleting a draft and its tag breaks a release that is
+ * being built after all, so the runs to check come first, and it is not said at
+ * all when the runs could not be read.
  */
-export function baseline(input: { tags: readonly string[]; releases: readonly ReleaseInfo[]; building: boolean; hostRepo?: string }): Baseline {
+export function baseline(input: { tags: readonly string[]; releases: readonly ReleaseInfo[]; runs: ReleaseRuns; hostRepo?: string; desktopRepo?: string }): Baseline {
   const latest = latestTag(input.tags)
   if (!latest) return { ok: false, wait: false, reason: 'There is no vX.Y.Z tag yet; cut the first release by hand.' }
   const release = input.releases.find((one) => one.tag === latest.tag)
   if (!release || release.draft) {
-    if (input.building) return { ok: false, wait: true, reason: `${latest.tag} is still being built; the next run will look again.` }
-    return { ok: false, wait: false, reason: `${latest.tag} has ${release ? 'only a draft release' : 'no release'} and nothing is building it. Finish or remove it (re-run release.yml on the tag, or delete the draft and the tag).` }
+    const has = `${latest.tag} has ${release ? 'only a draft release' : 'no release'}`
+    if (input.runs === 'building') return { ok: false, wait: true, reason: `${latest.tag} is still being built; the next run will look again.` }
+    if (input.runs === 'planning') return { ok: false, wait: true, reason: `${has}, and a release run is under way; look again when it ends.` }
+    if (input.runs === 'unread') return { ok: false, wait: false, reason: `${has}, and the release runs could not be read, so it is not known whether it is still being built. Change nothing; run this again.` }
+    const runs = (workflow: string) => `https://github.com/${input.desktopRepo ?? 'Jalez/kehikko-desktop'}/actions/workflows/${workflow}`
+    return { ok: false, wait: false, reason: `${has}, and no run was found building it. Check the runs first: ${runs('release.yml')} and ${runs('auto-release.yml')}. If one is building it, wait for it. If none is, re-run release.yml on the tag; only when that cannot finish, delete the draft and the tag.` }
   }
   const hostSha = hostShaFromBody(release.body, input.hostRepo)
   if (!hostSha) return { ok: false, wait: false, reason: `The ${latest.tag} release does not say which host commit it was built from ("Built from Jalez/kehikko@…").` }

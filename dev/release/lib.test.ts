@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { baseline, bump, changelogEntry, changelogHas, checkBump, collectNotes, compareVersions, decideTag, hostShaFromBody, largestChange, latestTag, type MergedPr, nextPatch, nextVersion, notesKind, parseKindLine, parsePrNote, parseVersion, prsInRange, renderNotes } from './lib'
+import type { ReleaseRuns } from './release-runs'
 
 const HERE = import.meta.dir
 const SHA = 'f8d14cd77d4ae37c184cbdd7993f6cc2a1455840'
@@ -200,21 +201,61 @@ describe('where the next app release starts', () => {
   })
 
   test('a published latest tag, and the commit it was built from', () => {
-    expect(baseline({ tags: ['refs/tags/v0.1.9', 'refs/tags/v0.1.88'], releases: [{ tag: 'v0.1.88', draft: false, body }], building: false })).toEqual({ ok: true, tag: 'v0.1.88', version: [0, 1, 88], hostSha: SHA })
+    expect(baseline({ tags: ['refs/tags/v0.1.9', 'refs/tags/v0.1.88'], releases: [{ tag: 'v0.1.88', draft: false, body }], runs: 'none' })).toEqual({ ok: true, tag: 'v0.1.88', version: [0, 1, 88], hostSha: SHA })
   })
 
-  test('a latest tag still building waits; one stuck as a draft or without a release is for a person', () => {
+  describe('a latest tag with no published release', () => {
     const tags = ['refs/tags/v0.1.88', 'refs/tags/v0.1.89']
-    const releases = [{ tag: 'v0.1.89', draft: true, body }, { tag: 'v0.1.88', draft: false, body }]
-    expect(baseline({ tags, releases, building: true })).toMatchObject({ ok: false, wait: true })
-    const stuck = baseline({ tags, releases, building: false })
-    expect(stuck).toMatchObject({ ok: false, wait: false })
-    expect(!stuck.ok && stuck.reason).toContain('only a draft release')
-    expect(baseline({ tags, releases: releases.slice(1), building: false })).toMatchObject({ ok: false, wait: false })
+    const published = { tag: 'v0.1.88', draft: false, body }
+    const drafted = [{ tag: 'v0.1.89', draft: true, body }, published]
+    const stuck = (runs: ReleaseRuns, releases = drafted) => {
+      const base = baseline({ tags, releases, runs })
+      if (base.ok) throw new Error('It has no published release.')
+      return { wait: base.wait, said: base.reason }
+    }
+
+    test('still building: it waits', () => {
+      const { wait, said } = stuck('building')
+      expect(wait).toBe(true)
+      expect(said).toContain('v0.1.89 is still being built')
+    })
+
+    test('another run is still planning: it waits, and does not call the release finished or being built', () => {
+      const { wait, said } = stuck('planning')
+      expect(wait).toBe(true)
+      expect(said).toContain('a release run is under way; look again when it ends')
+      expect(said).not.toContain('being built')
+      expect(said).not.toContain('delete')
+    })
+
+    test('nothing builds it: for a person, who is told which runs to check before anything is deleted', () => {
+      const { wait, said } = stuck('none')
+      expect(wait).toBe(false)
+      expect(said).toContain('only a draft release')
+      for (const workflow of ['release.yml', 'auto-release.yml']) {
+        const link = `https://github.com/Jalez/kehikko-desktop/actions/workflows/${workflow}`
+        expect(said).toContain(link)
+        expect(said.indexOf(link)).toBeLessThan(said.indexOf('delete'))
+      }
+      const missing = stuck('none', [published])
+      expect(missing.wait).toBe(false)
+      expect(missing.said).toContain('no release')
+    })
+
+    test('the runs could not be read: for a person, and nothing is said to delete', () => {
+      const { wait, said } = stuck('unread')
+      expect(wait).toBe(false)
+      expect(said).toContain('could not be read')
+      expect(said).not.toMatch(/delete|remove|nothing is building|no run is building/i)
+    })
+  })
+
+  test('a published latest release needs no list of runs', () => {
+    expect(baseline({ tags: ['v0.1.88'], releases: [{ tag: 'v0.1.88', draft: false, body }], runs: 'unread' })).toMatchObject({ ok: true })
   })
 
   test('a release that does not say its host commit is refused', () => {
-    expect(baseline({ tags: ['v0.1.88'], releases: [{ tag: 'v0.1.88', draft: false, body: 'no link' }], building: false })).toMatchObject({ ok: false, wait: false })
+    expect(baseline({ tags: ['v0.1.88'], releases: [{ tag: 'v0.1.88', draft: false, body: 'no link' }], runs: 'none' })).toMatchObject({ ok: false, wait: false })
   })
 })
 
