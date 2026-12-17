@@ -43,5 +43,4 @@ jobs:
 
       - uses: ./.github/actions/release-note
         with:
-          body: ${{ github.event.pull_request.body }}
           host-dir: host
