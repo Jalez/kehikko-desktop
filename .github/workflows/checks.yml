@@ -3,6 +3,8 @@
 # release-note: the description's "## Release note" section, the line the app's
 # release page will carry (or `none`); the same check the host runs, with the
 # host's module-agnostic list from its main. Editing the description re-runs it.
+# The same job warns of a path of somebody's computer in the pull request's
+# public text (actions/public-text).
 # release-scripts is its own workflow (release-scripts.yml): this one also runs
 # when a description is edited, and a job skipped on that event left a SKIPPED
 # release-scripts check-run beside the real one.
@@ -32,6 +34,12 @@ jobs:
             dev
             modules.json
           sparse-checkout-cone-mode: false
+
+      # Before the release note, whose failure would skip it. A warning only.
+      - name: The public text names no path of somebody's computer (warning only)
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: ./.github/actions/public-text
 
       - uses: ./.github/actions/release-note
         with:
