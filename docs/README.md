@@ -609,6 +609,11 @@ nothing.
 
 Run it locally in a module: `bun <kehikko-desktop>/dev/release/check-bump.ts --local`.
 
+`bun dev/release/unreleased.ts` lists every module whose `main` is newer than its
+release, and why: waiting for an app that speaks its protocol, a red release run,
+a tag with no release, or commits merged with no new version. It only reads.
+Modules not on the app's list are named as arguments (`owner/repo`).
+
 `.github/workflows/release.yml` (also runnable by hand on a tag, *workflow_dispatch*,
 to rebuild a failed release) creates a draft release, builds both architectures
 on macOS runners — checking out `Jalez/kehikko` at the planned host commit,
