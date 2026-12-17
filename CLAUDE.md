@@ -62,9 +62,10 @@ Nobody bumps the version, writes the notes file or tags by hand.
   stops before tagging), and a PR touching the release files runs a dry run.
   Nothing builds from a fork or a PR (`release.yml` also refuses a tag not on
   `main`). One release at a time (concurrency `kehikot-app-release`; a plan
-  waits while a hand-started `release.yml` run is building). A failure opens or
-  comments on ONE issue, "Automatic app release failed"; while it is open the
-  hourly run does nothing. Fix, then close it. A re-run of `release.yml` that
+  waits while a release is being built, by `release.yml` itself or inside an
+  `auto-release` run; `dev/release/release-runs.ts` tells by the jobs). A
+  failure opens or comments on ONE issue, "Automatic app release failed"; while
+  it is open the hourly run does nothing. Fix, then close it. A re-run of `release.yml` that
   publishes the tag closes that tag's issue itself, and the plan closes any open
   one whose tag is already published and goes on (`dev/release/failed-issue.ts`,
   tested by `failed-issue.test.ts`); the issue carries a `Tag:` line for this.

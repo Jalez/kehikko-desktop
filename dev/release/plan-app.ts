@@ -33,6 +33,7 @@ import { newerProtocol, planApp, type ProtocolMove } from './app-plan'
 import { baseline, collectNotes, type MergedPr, prsInRange, type ReleaseInfo, versionText } from './lib'
 import { githubGet, hostProtocol } from './protocol-order'
 import { type ModuleState, moduleRepos, readModule } from './release-held'
+import { type AutoRun, type Job, releaseRuns, type RunsApi } from './release-runs'
 
 const ROOT = join(import.meta.dir, '..', '..')
 const DESKTOP = process.env.DESKTOP_REPO || process.env.GITHUB_REPOSITORY || 'Jalez/kehikko-desktop'
@@ -63,6 +64,19 @@ async function compare(repo: string, base: string, head: string): Promise<{ stat
   if (first.status === 'identical' || first.total === 0) return { status: first.status, commits: new Set(), since: first.date }
   const commits = new Set(lines(await gh(['--paginate', `repos/${repo}/compare/${base}...${head}?per_page=100`, '--jq', '.commits[].sha'])))
   return { status: first.status, commits, since: first.date }
+}
+
+/**
+ * The runs of a workflow that have not ended. One request, not one per status: a run that changes its status in between
+ * would be missed.
+ */
+const activeRuns = async (workflow: string) =>
+  lines(await gh([`repos/${DESKTOP}/actions/workflows/${workflow}/runs?per_page=100`, '--jq', '.workflow_runs[] | select(.status != "completed") | {id, event, status} | @json'])).map((line) => JSON.parse(line) as AutoRun)
+
+const runsApi: RunsApi = {
+  releaseYml: async () => (await activeRuns('release.yml')).length,
+  autoRelease: () => activeRuns('auto-release.yml'),
+  jobs: async (run) => lines(await gh([`repos/${DESKTOP}/actions/runs/${run}/jobs?per_page=100`, '--jq', '.jobs[] | {name, status, conclusion} | @json'])).map((line) => JSON.parse(line) as Job),
 }
 
 const SEARCH = `query($q: String!, $endCursor: String) {
@@ -129,12 +143,13 @@ async function main() {
   const hostRef = (process.env.HOST_REF || readFileSync(join(ROOT, 'host.ref'), 'utf8')).trim()
 
   const tags = lines(await gh(['--paginate', `repos/${DESKTOP}/git/matching-refs/tags/v`, '--jq', '.[].ref']))
-  const releases = lines(await gh([`repos/${DESKTOP}/releases?per_page=30`, '--jq', '.[] | {tag: .tag_name, draft, body} | @json'])).map((line) => JSON.parse(line) as ReleaseInfo)
-  const running = await Promise.all(['in_progress', 'queued', 'waiting', 'pending'].map(async (status) => Number(await gh([`repos/${DESKTOP}/actions/workflows/release.yml/runs?status=${status}&per_page=1`, '--jq', '.total_count']))))
   // --from vX.Y.Z plans as if that were the latest release: a dry run's way to
   // see the notes a range would get. The workflow passes it only in a dry run.
   const from = arg('from') || process.env.PLAN_FROM || ''
-  const base = baseline({ tags: from ? [from] : tags, releases, building: !from && running.some((n) => n > 0), hostRepo: HOST })
+  // The runs before the releases: one that publishes in between is then seen as published, not as a draft nobody builds.
+  const runs = from ? 'none' : await releaseRuns(runsApi, Number(process.env.GITHUB_RUN_ID))
+  const releases = lines(await gh([`repos/${DESKTOP}/releases?per_page=30`, '--jq', '.[] | {tag: .tag_name, draft, body} | @json'])).map((line) => JSON.parse(line) as ReleaseInfo)
+  const base = baseline({ tags: from ? [from] : tags, releases, runs, hostRepo: HOST, desktopRepo: DESKTOP })
 
   if (!base.ok) {
     summary(`## No release\n\n${base.reason}`)
