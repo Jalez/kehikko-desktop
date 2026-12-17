@@ -262,7 +262,7 @@ export function collectNotes(prs: readonly MergedPr[]): Collected {
 }
 
 /** The next app version after `v` for what was collected: the largest kind among the notes decides. Null when there is nothing to release. */
-export function nextVersion(v: Version, collected: Pick<Collected, 'notes'>): Version | null {
+export function nextVersion(v: Version, collected: { notes: readonly Pick<Collected['notes'][number], 'change'>[] }): Version | null {
   const change = largestChange(collected.notes.map((one) => one.change))
   return change ? bump(v, change) : null
 }
@@ -280,7 +280,7 @@ export const GROUPS: readonly { change: Change; heading: string }[] = [
  * sit inside the release body's `### What's new`), one bullet per line, groups
  * with nothing left out.
  */
-export function renderNotes(collected: Pick<Collected, 'notes'>): string {
+export function renderNotes(collected: { notes: readonly Pick<Collected['notes'][number], 'change' | 'lines'>[] }): string {
   const blocks = GROUPS.map(({ change, heading }) => {
     const bullets = collected.notes.filter((one) => one.change === change).flatMap(({ lines }) => lines.map((line) => `- ${line}`))
     return bullets.length ? `#### ${heading}\n\n${bullets.join('\n')}` : ''

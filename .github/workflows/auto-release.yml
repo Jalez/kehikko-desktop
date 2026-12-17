@@ -6,7 +6,9 @@
 # release was built from ("Built from Jalez/kehikko@…"), and this repository's
 # main with the latest release's tag; collect the "## Release note" lines of the
 # pull requests merged in between (skipping `none`); check them with the
-# release gate and the host's module-agnostic check at that host commit. If any
+# release gate and the host's module-agnostic check at that host commit. A host
+# protocol pin newer than the latest app's counts as a fix by itself, since
+# modules are held for it (dev/release/app-plan.ts). If any
 # are left: tag the next version on main, by semver from the largest `Kind:`
 # among them (while 0.x: breaking or feature → minor, fix → patch; CLAUDE.md,
 # "Versions follow semver"), with the notes and the host commit in the tag's
