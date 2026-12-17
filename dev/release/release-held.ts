@@ -35,6 +35,9 @@ export interface ModuleState {
   head: string
 }
 
+/** `pending`'s reason for a module whose release.yml has no run on main. */
+export const NO_RUN = 'no release run on main to resume'
+
 export type Verdict = { repo: string; go: boolean; why: string }
 
 /** Whether a held module can be released now, against the protocol the newest app speaks. */
@@ -47,7 +50,7 @@ export function pending(m: ModuleState, appProtocolVersion: string): Verdict {
   const app = parseVersion(appProtocolVersion) as Version
   if (!pin) return { repo: m.repo, go: false, why: 'its protocol pin cannot be read' }
   if (compareVersions(pin, app) > 0) return { repo: m.repo, go: false, why: `still waits: needs protocol ${m.pin}, the app speaks ${appProtocolVersion}` }
-  if (!m.lastRun) return { repo: m.repo, go: false, why: 'no release run on main to resume' }
+  if (!m.lastRun) return { repo: m.repo, go: false, why: NO_RUN }
   if (m.lastRun.sha !== m.head) return { repo: m.repo, go: false, why: 'main moved since its last release run; that push runs its own release' }
   if (m.lastRun.conclusion !== 'success') return { repo: m.repo, go: false, why: `its last release run was ${m.lastRun.conclusion ?? 'not finished'}, not held: fix that first` }
   return { repo: m.repo, go: true, why: `${m.version} (protocol ${m.pin}) was held; the app now speaks ${appProtocolVersion}` }
