@@ -264,8 +264,16 @@ jobs:
           echo "::error::This module's tests do not start through the shared preload. Add \`import 'kehikot-module-protocol/testing/setup'\` as the first line of a file bunfig.toml preloads under [test] (pin kehikot-module-protocol v2.104.0 or newer). It drops the running app's KEHIKOT_* environment so no test reaches the person's app."
           exit 1
 
+      # Behaviour is tested end to end; a module may have no test files at all (its unit and integration tests were
+      # deleted), and then there is nothing for `bun test` to run.
       - name: Test
-        run: bun test
+        shell: bash
+        run: |
+          if [ -z "$(find . -path ./node_modules -prune -o \( -name '*.test.ts' -o -name '*.test.tsx' -o -name '*.test.js' \) -print -quit)" ]; then
+            echo "No test files; nothing to run."
+            exit 0
+          fi
+          bun test
 
       # An agent module's door config names only the starting host's stable
       # door (protocol 2.95.0): every session door at `<host>/m/<id>/mcp` on the
