@@ -81,7 +81,15 @@ function ghCli(args: string[]): { ok: boolean; out: string } {
   return { ok: run.exitCode === 0, out: `${run.stdout}${run.stderr}`.trim() }
 }
 
-async function readModule(repo: string, get: Get): Promise<ModuleState | null> {
+/** Every module repository of the owner: `kehikko-*`, without the app, the protocol and the template. */
+export async function moduleRepos(get: Get, owner = process.env.MODULES_OWNER ?? 'Jalez'): Promise<string[]> {
+  return (JSON.parse(await get(`users/${owner}/repos?per_page=100&type=owner`)) as { full_name: string; name: string; archived: boolean }[])
+    .filter((r) => r.name.startsWith('kehikko-') && !r.archived && r.name !== 'kehikko-desktop' && r.name !== 'kehikko-protocol' && r.name !== 'kehikko-module-template')
+    .map((r) => r.full_name)
+    .sort()
+}
+
+export async function readModule(repo: string, get: Get): Promise<ModuleState | null> {
   let head: string
   try {
     head = (JSON.parse(await get(`repos/${repo}/commits/main`)) as { sha: string }).sha
@@ -117,11 +125,7 @@ if (import.meta.main) {
     console.log(`::warning::Held releases not checked: ${app.why}.`)
     process.exit(0)
   }
-  const owner = process.env.MODULES_OWNER ?? 'Jalez'
-  const repos = (JSON.parse(await get(`users/${owner}/repos?per_page=100&type=owner`)) as { full_name: string; name: string; archived: boolean }[])
-    .filter((r) => r.name.startsWith('kehikko-') && !r.archived && r.name !== 'kehikko-desktop' && r.name !== 'kehikko-protocol' && r.name !== 'kehikko-module-template')
-    .map((r) => r.full_name)
-    .sort()
+  const repos = await moduleRepos(get)
   let failed = 0
   const ready: Verdict[] = []
   for (const repo of repos) {

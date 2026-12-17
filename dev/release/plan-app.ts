@@ -15,6 +15,9 @@
  * 1.0, breaking → major, feature → minor, fix → patch (`bump` in lib.ts, the
  * protocol's `bumpFor`).
  *
+ * A host protocol pin newer than the latest app's is released too, as a fix, with
+ * no note merged: modules are held for it (`app-plan.ts`).
+ *
  * Writes `notes/<version>.md` into --notes-dir (default: a temp dir) when there
  * is something to release, prints a summary, and, under GitHub Actions, sets
  * the step outputs `release`, `reason`, `version`, `tag`, `host_sha` and
@@ -26,7 +29,10 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { baseline, collectNotes, largestChange, type MergedPr, nextVersion, prsInRange, type ReleaseInfo, renderNotes, versionText } from './lib'
+import { newerProtocol, planApp, type ProtocolMove } from './app-plan'
+import { baseline, collectNotes, type MergedPr, prsInRange, type ReleaseInfo, versionText } from './lib'
+import { githubGet, hostProtocol } from './protocol-order'
+import { type ModuleState, moduleRepos, readModule } from './release-held'
 
 const ROOT = join(import.meta.dir, '..', '..')
 const DESKTOP = process.env.DESKTOP_REPO || process.env.GITHUB_REPOSITORY || 'Jalez/kehikko-desktop'
@@ -77,6 +83,33 @@ async function mergedPrs(repo: string, since: string): Promise<MergedPr[]> {
   })
 }
 
+/**
+ * The protocol the latest app speaks and the one the next would, and, when that is newer, the modules as they
+ * are now. Nothing here stops a plan: what cannot be read is said in `warnings`, and the rest decides.
+ */
+async function readProtocol(fromSha: string, toSha: string): Promise<{ move: ProtocolMove | null; modules: ModuleState[]; warnings: string[] }> {
+  const get = githubGet(process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN)
+  const [from, to] = await Promise.all([hostProtocol(get, HOST, fromSha), hostProtocol(get, HOST, toSha)])
+  if (!from.ok || !to.ok) return { move: null, modules: [], warnings: [from, to].flatMap((one) => (one.ok ? [] : [`Protocol pin not compared: ${one.why}.`])) }
+  const move = { from: from.version, to: to.version }
+  if (!newerProtocol(move)) return { move, modules: [], warnings: [] }
+  const modules: ModuleState[] = []
+  const warnings: string[] = []
+  try {
+    for (const repo of await moduleRepos(get)) {
+      try {
+        const state = await readModule(repo, get)
+        if (state) modules.push(state)
+      } catch (error) {
+        warnings.push(`${repo} not read: ${(error as Error).message}.`)
+      }
+    }
+  } catch (error) {
+    warnings.push(`Held modules not read: ${(error as Error).message}.`)
+  }
+  return { move, modules, warnings }
+}
+
 function output(values: Record<string, string>) {
   const file = process.env.GITHUB_OUTPUT
   if (!file) return
@@ -124,10 +157,12 @@ async function main() {
     ...(desktop.commits.size ? prsInRange(await mergedPrs(DESKTOP, desktop.since), desktop.commits) : []),
   ]
   const collected = collectNotes(prs)
-  const next = nextVersion(base.version, collected)
+  const protocol = await readProtocol(base.hostSha, hostSha)
+  for (const warning of protocol.warnings) console.log(`::warning::${warning}`)
+  const { next, change, notes, freed } = planApp({ version: base.version, collected, protocol: protocol.move, modules: protocol.modules })
+  const pinMoved = newerProtocol(protocol.move) ? `protocol ${protocol.move.from} → ${protocol.move.to}` : ''
   const version = next ? versionText(next) : ''
   const tag = `v${version}`
-  const change = largestChange(collected.notes.map((one) => one.change))
   const say = (pr: MergedPr) => `${pr.repo}#${pr.number} ${pr.title}`
 
   const report = [
@@ -136,26 +171,27 @@ async function main() {
     `- Latest release: ${base.tag}, built from ${HOST}@${base.hostSha.slice(0, 7)}`,
     `- Host now: ${HOST}@${hostSha.slice(0, 7)} (${hostRef}), ${host.commits.size} commit(s) ahead`,
     `- App now: ${DESKTOP}@${desktopSha.slice(0, 7)}, ${desktop.commits.size} commit(s) since ${base.tag}`,
+    `- Host protocol pin: ${protocol.move ? pinMoved || `${protocol.move.to} (${base.tag} speaks ${protocol.move.from})` : 'not read'}${pinMoved ? `, a reason to release by itself; ${freed.length} held module(s) wait for it` : ''}`,
+    ...freed.map((one) => `  - ${one.repo}: ${one.why}`),
     `- Merged pull requests: ${prs.length} (${collected.notes.length} with a note, ${collected.none.length} \`none\`, ${collected.missing.length} without a Release note section)`,
     ...collected.notes.map(({ pr, change: kind, declared, lines: said }) => `  - ${kind}${declared ? '' : ' (no Kind line, counted as a fix)'}: ${say(pr)}: ${said.join(' / ')}`),
     ...collected.none.map((pr) => `  - none: ${say(pr)}`),
     ...collected.missing.map((pr) => `  - no section (skipped): ${say(pr)}`),
   ]
 
-  if (!next) {
+  if (!next || notes === null) {
     const reason = prs.length ? `None of the ${prs.length} merged pull request(s) has a release note.` : `Nothing merged since ${base.tag}.`
     summary([...report, '', reason].join('\n'))
     output({ release: 'false', reason, host_sha: hostSha })
     return
   }
 
-  const notes = renderNotes(collected)
   const dir = arg('notes-dir') || mkdtempSync(join(tmpdir(), 'kehikot-notes-'))
   mkdirSync(dir, { recursive: true })
   const file = join(dir, `${version}.md`)
   writeFileSync(file, notes)
   summary([...report, '', `### notes/${version}.md`, '', '```markdown', notes.trimEnd(), '```'].join('\n'))
-  output({ release: 'true', reason: `${collected.notes.length} merged pull request(s) with a release note; the largest kind is ${change}.`, version, tag, host_sha: hostSha, notes_file: file })
+  output({ release: 'true', reason: `${collected.notes.length} merged pull request(s) with a release note; the largest kind is ${change}${pinMoved ? `; ${pinMoved}, ${freed.length} held module(s)` : ''}.`, version, tag, host_sha: hostSha, notes_file: file })
 }
 
 await main()

@@ -29,6 +29,12 @@ Nobody bumps the version, writes the notes file or tags by hand.
   merged before kinds (no `Kind:` line) counts as `fix`. The notes are grouped
   `#### Breaking`, `#### New`, `#### Fixed` (inside the release's
   `### What's new`), empty groups left out.
+- A host protocol pin newer than the latest app's releases an app by itself
+  (a fix), though its PR says `Kind: none`: modules that pin the new protocol are
+  held until an app speaks it (`dev/release/app-plan.ts`, tested by
+  `app-plan.test.ts`). The notes say how many held modules it lets out and never
+  name them (the module-agnostic check would fail the release); the run's
+  summary names them.
 - Order for a module that needs a newer protocol: when a module's release pins a
   protocol newer than the host's pin, the host pin is bumped and the app released
   FIRST (this workflow), then the module is released. A released app cannot
