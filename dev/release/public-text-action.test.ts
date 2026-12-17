@@ -1,7 +1,8 @@
 /**
  * The script the public-text action runs in every module's CI, as it is run there: from a folder that is not the
  * module's, on an event file, with the repository's git fetched over a remote. Unless it is asked to fail it never
- * does, whatever it is given: a warning that turns 35 repositories red is worse than no check.
+ * does, whatever it is given: a warning that turns 35 repositories red is worse than no check. Asked to fail, it also
+ * fails on a text it could not read: a check that read nothing never passes.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -63,6 +64,21 @@ function bunThat(line: string): string {
   return `${bin}:/usr/bin:/bin`
 }
 
+/** What cannot be read or run: the event, and the environment it is given in. */
+const broken: [string, () => [event: unknown, env?: Record<string, string | undefined>]][] = [
+  ['an event that is no pull request', () => [{}]],
+  ['an event that is not JSON', () => [`{"${HOME}`]],
+  ['no event file', () => [{}, { GITHUB_EVENT_PATH: '/nowhere/event.json' }]],
+  ['no event named', () => [{}, { GITHUB_EVENT_PATH: undefined }]],
+  ['a pull request with no commits named', () => [{ pull_request: { title: 'x', body: 'x' } }]],
+  ['a commit the server does not have', () => [pull({ head: { sha: 'a'.repeat(40) } })]],
+  ['a server that does not answer', () => [pull(), { GITHUB_SERVER_URL: 'file:///nowhere' }]],
+  ['a temporary folder that is not there', () => [pull(), { RUNNER_TEMP: '/nowhere' }]],
+  ['a program that crashes', () => [pull(), { PATH: bunThat(`echo "panic ${HOME}" >&2; kill -9 $$`) }]],
+  ['a program that fails and says nothing', () => [pull(), { PATH: bunThat('exit 3') }]],
+  ['no program', () => [pull(), { PATH: '/usr/bin:/bin' }]],
+]
+
 describe('as a warning', () => {
   test('it says where a path is, as warnings, and passes', () => {
     const { code, said, left } = run(pull({ title: HOME, body: `a\n${HOME}/x` }))
@@ -91,21 +107,8 @@ describe('as a warning', () => {
     }
   })
 
-  const broken: [string, () => ReturnType<typeof run>][] = [
-    ['an event that is no pull request', () => run({})],
-    ['an event that is not JSON', () => run(`{"${HOME}`)],
-    ['no event file', () => run({}, { GITHUB_EVENT_PATH: '/nowhere/event.json' })],
-    ['no event named', () => run({}, { GITHUB_EVENT_PATH: undefined })],
-    ['a pull request with no commits named', () => run({ pull_request: { title: 'x', body: 'x' } })],
-    ['a commit the server does not have', () => run(pull({ head: { sha: 'a'.repeat(40) } }))],
-    ['a server that does not answer', () => run(pull(), { GITHUB_SERVER_URL: 'file:///nowhere' })],
-    ['a temporary folder that is not there', () => run(pull(), { RUNNER_TEMP: '/nowhere' })],
-    ['a program that crashes', () => run(pull(), { PATH: bunThat(`echo "panic ${HOME}" >&2; kill -9 $$`) })],
-    ['a program that fails and says nothing', () => run(pull(), { PATH: bunThat('exit 3') })],
-    ['no program', () => run(pull(), { PATH: '/usr/bin:/bin' })],
-  ]
-  test.each(broken)('%s: it was not checked, as a warning, and it passes', (_what, go) => {
-    const { code, said } = go()
+  test.each(broken)('%s: it was not checked, as a warning, and it passes', (_what, given) => {
+    const { code, said } = run(...given())
     expect(code).toBe(0)
     expect(said).toMatch(/^::warning::.*not checked/m)
     expect(said).not.toContain('::error')
@@ -140,9 +143,13 @@ describe('when it is asked to fail', () => {
     expect(run(clean(), { FAIL: 'true' }).code).toBe(0)
   })
 
-  test('a pull request that could not be read still only warns', () => {
-    const { code, said } = run(pull(), { FAIL: 'true', GITHUB_SERVER_URL: 'file:///nowhere' })
-    expect(code).toBe(0)
-    expect(said).toMatch(/^::warning::.*not checked/m)
+  test.each(broken)('%s: it fails, and says it was not checked, not that a path was found', (_what, given) => {
+    const [event, env] = given()
+    const { code, said } = run(event, { ...env, FAIL: 'true' })
+    expect(code).toBe(1)
+    expect(said).toMatch(/^::error::.*could not be read, so it was not checked/m)
+    expect(said).not.toContain('A path that names')
+    expect(said).not.toContain('::warning')
+    expect(said).not.toContain('zebedee')
   })
 })

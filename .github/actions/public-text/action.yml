@@ -4,9 +4,10 @@
 # never repeating what it found (dev/release/public-text.ts, tested beside it;
 # dev/release/public-text.sh is how it is run).
 #
-# A warning unless `fail` is true, and what it cannot read is always a warning.
-# The caller also says `continue-on-error: true`, for what runs before the
-# script (setting up bun), and a `timeout-minutes`.
+# A warning unless `fail` is true: then a path that is found fails, and so does a
+# text it could not read, with a message of its own. A caller that only warns
+# also says `continue-on-error: true`, for what runs before the script (setting
+# up bun). Every caller says a `timeout-minutes`.
 #
 # It needs no checkout and reads the text from the event file, so the text is
 # never in a run line. `contents: read` is enough, in a private repository and
@@ -19,7 +20,7 @@ description: Warn when a pull request's title, description, commit messages or a
 
 inputs:
   fail:
-    description: "true: a path that is found fails the step instead of warning."
+    description: "true: a path that is found, or a text that could not be read, fails the step instead of warning."
     default: "false"
   token:
     description: The token that reads the repository's commits.
