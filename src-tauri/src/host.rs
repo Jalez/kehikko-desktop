@@ -356,6 +356,18 @@ pub const LISTEN_PORT_VAR: &str = "KEHIKKO_LISTEN_PORT";
 /// code gives (Jalez/kehikko#603, `launchRule`). A host this shell did not
 /// start is not told, and keeps its page open as before.
 pub const SHELL_LAUNCH_VAR: &str = "KEHIKKO_SHELL_LAUNCH";
+/// Turns off the bundled host's allocator thread (mimalloc's "scavenger", in
+/// Bun). It wakes once for nearly every wake of the host, idle included, and
+/// memory settles at the same size without it. The allocator reads the variable only as
+/// the process starts, so it has to be set here; the host then drops it
+/// (`server/modules/allocatorEnv.ts` there), so nothing it starts inherits it.
+/// A value this app was itself started with is kept.
+pub const ALLOCATOR_VAR: &str = "MIMALLOC_SCAVENGER";
+
+fn allocator_value(own: Option<std::ffi::OsString>) -> std::ffi::OsString {
+    own.filter(|v| !v.is_empty()).unwrap_or_else(|| "0".into())
+}
+
 /// The shell's socket that says which caller is behind each connection it
 /// passes on (`front.rs`, `server/base/front.ts` in the host).
 pub const FRONT_RECORDS_VAR: &str = "KEHIKKO_FRONT_RECORDS";
@@ -666,6 +678,7 @@ pub fn start_sidecar(binary: &Path, port: u16, behind: Option<&Behind>) -> std::
         .env(RESTART_VAR, restart_file())
         .env(APP_VERSION_VAR, env!("CARGO_PKG_VERSION"))
         .env(SHELL_LAUNCH_VAR, "1")
+        .env(ALLOCATOR_VAR, allocator_value(std::env::var_os(ALLOCATOR_VAR)))
         .envs(crate::network::for_host())
         .stdin(Stdio::null())
         // Read by `ready::watch`, which passes every line on to our stdout and
@@ -918,5 +931,17 @@ mod port_tests {
         assert_eq!(ports_in(text), vec![8011]);
         assert_eq!(ports_in("url: http://localhost:7920\n"), vec![7920]);
         assert!(ports_in("{}").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_allocator_thread_is_off_unless_the_app_was_told_otherwise() {
+        assert_eq!(allocator_value(None), "0");
+        assert_eq!(allocator_value(Some("".into())), "0");
+        assert_eq!(allocator_value(Some("1".into())), "1");
     }
 }
