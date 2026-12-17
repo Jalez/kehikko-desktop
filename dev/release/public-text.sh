@@ -2,19 +2,25 @@
 # Run public-text.ts on the pull request of this run, for .github/actions/public-text.
 #
 # Every module's CI runs this, so what it cannot do is said as a warning and passes: no event, no pull request, a commit
-# that cannot be fetched, a crash. A path it finds is a warning too, unless FAIL=true. What went wrong is not said,
-# since an error may quote the text.
+# that cannot be fetched, a crash. A path it finds is a warning too. With FAIL=true both fail, each with its own message:
+# a check that read nothing must not look like one that found nothing. What went wrong is not said, since an error may
+# quote the text.
 #
 # The text is anybody's. It is read from the event file and never put into a command. The commits are fetched into a
 # folder of their own, outside the checkout, and the program runs there: nothing of the pull request is run or read as
 # a setting (a bunfig.toml), and the checkout stays as it was. Only commits, trees and the changed files are fetched.
 #
 #   TOKEN   reads the repository (`contents: read` is enough; a private repository and a fork's head need no more)
-#   FAIL    true: a path that is found fails the step
+#   FAIL    true: a path that is found fails the step, and so does a text that could not be read
 set -uo pipefail
 
 not_checked() {
-  echo "::warning::The text of this pull request could not be read, so it was not checked for paths of somebody's computer."
+  local said="The text of this pull request could not be read, so it was not checked for paths of somebody's computer."
+  if [ "${FAIL:-false}" = true ]; then
+    echo "::error::$said"
+    exit 1
+  fi
+  echo "::warning::$said"
   exit 0
 }
 

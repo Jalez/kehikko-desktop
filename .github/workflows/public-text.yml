@@ -18,8 +18,8 @@
 #       uses: Jalez/kehikko-desktop/.github/workflows/public-text.yml@main
 #
 # A warning only, whatever goes wrong in it. With `fail: true` under `with:`, a
-# path that is found fails the pull request; a text that could not be read is
-# still only a warning. It runs after the text is public, and a project's bare
+# path that is found fails the pull request, and so does a text that could not
+# be read, which says so. It runs after the text is public, and a project's bare
 # name with no path passes it.
 name: public-text
 
@@ -27,7 +27,7 @@ on:
   workflow_call:
     inputs:
       fail:
-        description: A path that is found fails the pull request, instead of a warning.
+        description: A path that is found, or a text that could not be read, fails the pull request instead of warning.
         type: boolean
         default: false
 
