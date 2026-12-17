@@ -4,13 +4,18 @@
 # (the host's rule, checked with the host's own dev/module-agnostic.ts). The app
 # is released automatically from these lines (auto-release.yml), with the same
 # parser (dev/release/lib.ts, parsePrNote).
+#
+# The description is read from the event file and is not an input: the runner
+# prints every input and environment variable of a step, the log is public, and
+# it keeps what is edited out of the description later. What is refused may
+# still quote the words of the note it is about.
 name: Release note
 description: Check a pull request's Release note section.
 
 inputs:
   body:
-    description: The pull request description.
-    required: true
+    description: "Not used, and do not pass it: it would be printed in the log. Here until every caller has dropped it."
+    default: ""
   host-dir:
     description: A checkout of Jalez/kehikko (at least dev/ and modules.json) whose module-agnostic check is used.
     required: true
@@ -24,8 +29,6 @@ runs:
 
     - name: Read the release note
       shell: bash
-      env:
-        BODY: ${{ inputs.body }}
       run: bun "$GITHUB_ACTION_PATH/../../../dev/release/pr-note.ts" --out "$RUNNER_TEMP/release-note.md"
 
     - name: Check it
