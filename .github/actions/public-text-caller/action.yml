@@ -1,0 +1,21 @@
+# Say when a module has no caller of the shared public-text workflow
+# (.github/workflows/public-text.yml): its description is then not checked again
+# when it is edited. Judged by what its workflows call, not by a file's name
+# (dev/release/public-text-caller.ts, tested beside it). The warning has the
+# file to add.
+#
+# Always a warning, never a failure. It reads the checkout and nothing else: no
+# token, so a private repository is the same.
+name: The shared public-text workflow is called
+description: Warn when no workflow of this repository calls the shared public-text workflow.
+
+runs:
+  using: composite
+  steps:
+    - uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: 1.4.4
+
+    - name: Look for the caller
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/../../../dev/release/public-text-caller.sh"
