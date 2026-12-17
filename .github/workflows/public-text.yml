@@ -1,0 +1,50 @@
+# Check a pull request's public text each time it changes, its description
+# included: the title, the description, the commit messages and the added lines
+# name no path of somebody's computer (.github/actions/public-text says where
+# one is, never what it is). module-ci.yml looks too, but a module's ci.yml does
+# not run when a description is edited, and the whole CI should not.
+#
+# The caller, .github/workflows/public-text.yml in the module repository (the
+# same as kehikko-module-template's; module-ci.yml warns when it is missing):
+#
+#   name: public-text
+#   on:
+#     pull_request:
+#       types: [opened, edited, synchronize, reopened]
+#   permissions:
+#     contents: read
+#   jobs:
+#     public-text:
+#       uses: Jalez/kehikko-desktop/.github/workflows/public-text.yml@main
+#
+# A warning only, whatever goes wrong in it. With `fail: true` under `with:`, a
+# path that is found fails the pull request; a text that could not be read is
+# still only a warning. It runs after the text is public, and a project's bare
+# name with no path passes it.
+name: public-text
+
+on:
+  workflow_call:
+    inputs:
+      fail:
+        description: A path that is found fails the pull request, instead of a warning.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  public-text:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: public-text-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - name: The public text names no path of somebody's computer
+        continue-on-error: ${{ !inputs.fail }}
+        timeout-minutes: 3
+        uses: Jalez/kehikko-desktop/.github/actions/public-text@main
+        with:
+          fail: ${{ inputs.fail }}

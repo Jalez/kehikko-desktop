@@ -107,6 +107,12 @@ shape, in `checks.yml` here and in `module-ci.yml` for every module. It only
 warns, whatever goes wrong in it, because `module-ci.yml@main` is every module's
 CI at once. It runs after the text is public, and a bare name passes it.
 
+An edited description does not run a module's `ci.yml`. The shared workflow
+`public-text.yml` does that check; a module calls it from a file of its own
+(`kehikko-module-template` has it), with `fail: true` when a path should fail the
+pull request. `module-ci.yml` warns a module that calls it nowhere
+(`.github/actions/public-text-caller`), with the file to paste.
+
 ## Release notes
 
 "What's new" a person reads on the release page and in the app's release-notes
