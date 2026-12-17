@@ -30,7 +30,7 @@ runs:
   steps:
     - uses: oven-sh/setup-bun@v2
       with:
-        bun-version: 0.0.0-not-a-version
+        bun-version: 1.4.4
 
     - name: Read it
       shell: bash
