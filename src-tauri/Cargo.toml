@@ -17,7 +17,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 libc = "0.2"
 # The front's connections, on a fixed few threads (`front.rs`). Already built for tauri: no new crate.
-tokio = { version = "1", features = ["net", "rt", "rt-multi-thread", "io-util", "time"] }
+tokio = { version = "1", features = ["net", "rt", "rt-multi-thread", "io-util", "time", "sync"] }
 tauri-plugin-updater = "2"
 serde_json = "1"
 # The capture's PNG goes back to the page as base64 (`src/capture.rs`). Already
