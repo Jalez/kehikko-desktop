@@ -237,6 +237,23 @@ jobs:
       - name: Install
         run: bun install --frozen-lockfile
 
+      # Use the caller's rules as it upgrades. Older pins lack check-module,
+      # so fetch the first release with both checks outside the scanned tree.
+      # Resolve peer dependencies from the same install as the manifest.
+      - name: Check the module and its header and footer
+        shell: bash
+        run: |
+          protocol=node_modules/kehikot-module-protocol
+          if [ ! -f "$protocol/bin/check-module.ts" ]; then
+            protocol="$RUNNER_TEMP/module-checks"
+            git clone --quiet --depth 1 --branch v2.206.0 https://github.com/Jalez/kehikko-protocol.git "$protocol"
+            ln -s "$GITHUB_WORKSPACE/node_modules" "$protocol/node_modules"
+          fi
+          failed=0
+          bun "$protocol/bin/check-module.ts" . || failed=1
+          bun "$protocol/bin/check-rows.ts" . || failed=1
+          exit "$failed"
+
       - name: Typecheck
         shell: bash
         run: |
