@@ -22,6 +22,7 @@ async function run() {
     })
   }
   const evaluate = async expression => (await send('Runtime.evaluate', {expression, returnByValue:true})).result.value
+  const version = await send('Browser.getVersion',{}).then(v=>v.product,e=>String(e))
   await evaluate("document.body.innerHTML='<input>'; document.querySelector('input').focus()")
   await send('Input.imeSetComposition', {text:'にほん',selectionStart:3,selectionEnd:3})
   await send('Input.insertText', {text:'日本'})
@@ -39,7 +40,7 @@ async function run() {
   await place(100, false)
   const disconnected = new Promise(resolve => ws.onclose = () => resolve(true))
   await invoke('native_close', {surface})
-  return {text, width, closed: await Promise.race([disconnected,wait(3000).then(()=>false)])}
+  return {version, text, width, closed: await Promise.race([disconnected,wait(3000).then(()=>false)])}
 }
 run().catch(error => ({error:String(error)})).then(report => fetch('/result',{method:'POST', body:JSON.stringify(report)}))
 </script>

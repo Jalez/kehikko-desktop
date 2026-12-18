@@ -19,12 +19,12 @@ async function bench({send,evaluate,place,url}) {
   for (let i=0;i<7;i++) {
     await mouse('mousePressed',{button:'left',clickCount:1})
     await mouse('mouseReleased',{button:'left',clickCount:1})
-    await wait(350)
+    await wait(900)
     await send('Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65})
     await send('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65})
-    await wait(350)
+    await wait(900)
     await wheel()
-    await wait(350)
+    await wait(900)
   }
   await phase('scroll')
   const start = performance.now()

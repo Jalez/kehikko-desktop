@@ -22,7 +22,17 @@ export class Bench {
     return p.stdout.toString()
   }
 
-  phase(label:string) {
+  async phase(label:string) {
+    if (label==='live') {
+      // The final page starts with opaque magenta (BGRA). A CDP reply
+      // acknowledges JavaScript, not the presentation of its pixels.
+      const deadline=performance.now()+5000
+      while (!this.log.includes(' frame 4294902015\n')) {
+        if (performance.now()>deadline) throw new Error('Stripe frame did not arrive')
+        await Bun.sleep(20)
+      }
+      await Bun.sleep(200)
+    }
     if (['idle','endIdle','scroll','endScroll'].includes(label)) {
       this.samples[label]={time:performance.now(),cpu:treeOf(this.pid,processes()).reduce((s,p)=>s+p.cpu,0)}
     } else if (['live','hidden','move'].includes(label)) {

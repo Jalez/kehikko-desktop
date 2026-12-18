@@ -12,7 +12,7 @@ export async function nativeScenario(app: string) {
       const path=new URL(req.url).pathname
       if(path==='/fixture.js') return bench ? new Response(Bun.file(join(import.meta.dir,'../bench/native/fixture.js'))) : new Response('')
       if(bench && path.startsWith('/bench/')){
-        try { bench.phase(path.slice(7)); return new Response('ok') }
+        try { await bench.phase(path.slice(7)); return new Response('ok') }
         catch(e){ return new Response(String(e),{status:500}) }
       }
       if (req.method === 'POST' && new URL(req.url).pathname === '/result') {

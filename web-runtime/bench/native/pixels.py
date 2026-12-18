@@ -34,12 +34,20 @@ def contrast(row):
 
 def card(path):
     w, h, pixel = image(path)
-    green = [(x, y) for y in range(0, h, 2) for x in range(0, w, 2)
-             if (lambda r, g, b: g > 200 and r < 50 and b < 50)(*pixel(x, y))]
+    def border(x, y):
+        r, g, b = pixel(x, y)
+        return g > 200 and r < 50 and b < 50
+
+    green = [(x, y) for y in range(0, h, 2) for x in range(0, w, 2) if border(x, y)]
     if not green:
         raise ValueError('Missing green card in ' + path)
     left = min(x for x, _ in green)
     top = min(y for _, y in green)
+    # The search grid can miss an odd origin by one physical pixel.
+    if left and border(left - 1, top + 2):
+        left -= 1
+    if top and border(left + 2, top - 1):
+        top -= 1
     scale = round((max(x for x, _ in green) - left + 2) / 336)
     if scale < 1:
         raise ValueError('Bad card width')
