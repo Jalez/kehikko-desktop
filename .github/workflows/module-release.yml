@@ -348,8 +348,18 @@ jobs:
       - name: Typecheck
         run: bun run typecheck
 
+      # The same tests CI runs: the module's own test script where it has one, else `bun test` where there are test
+      # files, else nothing (behaviour is tested end to end; a module's unit and integration tests were deleted).
       - name: Test
-        run: bun run test
+        shell: bash
+        run: |
+          if jq -e '.scripts.test' package.json >/dev/null; then
+            bun run test
+          elif [ -n "$(find . -path ./node_modules -prune -o \( -name '*.test.ts' -o -name '*.test.tsx' -o -name '*.test.js' \) -print -quit)" ]; then
+            bun test
+          else
+            echo "No test script and no test files; nothing to run."
+          fi
 
       # A module whose page does not build is never released: this runs before
       # anything is published. Same tolerance as module-ci: no build script, no
