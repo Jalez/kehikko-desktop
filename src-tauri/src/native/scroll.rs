@@ -35,6 +35,22 @@ impl Scroll {
         None
     }
 
+    // Invalidation can immediately deliver the previous texture. Keep
+    // servicing CEF between wheel events throughout the bounded boost,
+    // even when that callback has already cleared pending.
+    pub fn recovery_pump_ms(&self, now: Instant) -> Option<i64> {
+        if self.boosted_until.is_some_and(|end| now < end)
+            && self
+                .last_wheel
+                .is_some_and(|last| now.duration_since(last) < STALL)
+        {
+            // Two opportunities per recovery frame if CEF asks for none sooner.
+            Some(1000 / (2 * i64::from(RECOVERY_FPS)))
+        } else {
+            None
+        }
+    }
+
     pub fn hide(&mut self) -> bool {
         std::mem::take(self).boosted_until.is_some()
     }
@@ -87,6 +103,39 @@ impl Scroll {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pump_keeps_servicing_a_stale_texture_only_during_active_recovery() {
+        // Job 155395124930, microseconds from the last changed texture.
+        let start = Instant::now();
+        let at = |us| start + Duration::from_micros(us);
+        let mut scroll = Scroll::default();
+        scroll.wheel(start - Duration::from_micros(7372), false);
+        scroll.painted(start);
+        for us in [8563, 25023, 40938] {
+            assert!(!scroll.wheel(at(us), false));
+            assert_eq!(scroll.recovery_pump_ms(at(us)), None);
+        }
+        assert!(scroll.wheel(at(54816), false));
+        assert_eq!(scroll.rate(at(54816), true), Some(60));
+        scroll.painted(at(55406));
+        assert_eq!(scroll.recovery_pump_ms(at(55406)), Some(8));
+
+        for us in [72930, 92683, 109956, 124784, 140765] {
+            scroll.wheel(at(us), false);
+            assert_eq!(scroll.recovery_pump_ms(at(us)), Some(8));
+        }
+        assert_eq!(scroll.recovery_pump_ms(at(154816)), None);
+        assert_eq!(scroll.rate(at(154816), false), Some(40));
+        assert_eq!(scroll.rate(at(158162), true), None);
+        assert_eq!(scroll.recovery_pump_ms(at(158162)), None);
+        assert_eq!(scroll.rate(at(260000), true), Some(60));
+        scroll.wheel(at(260000), false);
+        assert_eq!(scroll.recovery_pump_ms(at(310000)), None);
+        scroll.wheel(at(311000), false);
+        assert!(scroll.hide());
+        assert_eq!(scroll.recovery_pump_ms(at(311000)), None);
+    }
 
     #[test]
     fn stale_repaint_does_not_cancel_or_extend_recovery() {

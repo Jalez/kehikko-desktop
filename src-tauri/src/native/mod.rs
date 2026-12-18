@@ -150,6 +150,9 @@ fn recover_scroll() {
                 let mut scroll = view.scroll.borrow_mut();
                 let stalled = scroll.take_stall(now) && !view.layer.isHidden();
                 let rate = scroll.rate(now, stalled);
+                if let Some(ms) = scroll.recovery_pump_ms(now) {
+                    schedule(ms);
+                }
                 if stalled || rate.is_some() {
                     Some((view.browser.host()?, rate, stalled))
                 } else {
