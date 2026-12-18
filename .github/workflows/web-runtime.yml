@@ -166,13 +166,10 @@ jobs:
           bun dev/release/budgets.ts check size-budget.json runtime-${{ matrix.arch }} \
             archive=$(stat -f %z "$ARCHIVE") folder=$folder
 
-      # Where a runtime folder can live and still show a page: Chromium's sandbox lets a helper read only inside the
-      # app that started it. Beside the app (fetched on first use), with the helpers loading the framework before
-      # their sandbox or after it, and inside an app's Contents/Frameworks (shipped in the app). A finding for how
-      # the runtime is delivered; it fails nothing.
-      - name: Where the runtime may live
-        if: ${{ matrix.native }}
-        continue-on-error: true
+      # Chromium's sandbox lets a helper read only inside the app that started it, so a runtime outside an app cannot
+      # show a page (measured below). The probe runs as an app, the runtime in its Contents/Frameworks, as the shell
+      # will hold it.
+      - name: Put the runtime in a probe app
         env:
           PROBE: web-runtime/engine/target/${{ matrix.target }}/release/kehikot-web-probe
         run: |
@@ -181,6 +178,18 @@ jobs:
           cp "$PROBE" "$app/Contents/MacOS/kehikot-web-probe"
           printf '%s' '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleExecutable</key><string>kehikot-web-probe</string><key>CFBundleIdentifier</key><string>fi.jalez.kehikko-desktop.web-probe</string><key>CFBundlePackageType</key><string>APPL</string><key>LSUIElement</key><string>1</string></dict></plist>' > "$app/Contents/Info.plist"
           cp -cR "$RUNTIME" "$app/Contents/Frameworks/Kehikot Web Runtime"
+          echo "APP_PROBE=$app/Contents/MacOS/kehikot-web-probe" >> "$GITHUB_ENV"
+          echo "APP_RUNTIME=$app/Contents/Frameworks/Kehikot Web Runtime" >> "$GITHUB_ENV"
+
+      # Where a runtime folder can live and still show a page: beside the app (fetched on first use), with the helpers
+      # loading the framework after their sandbox or before it, and inside an app's Contents/Frameworks. A finding
+      # for how the runtime is delivered; it fails nothing. (CI, 2026-12-18: only inside the app shows a page.)
+      - name: Where the runtime may live
+        if: ${{ matrix.native }}
+        continue-on-error: true
+        env:
+          PROBE: web-runtime/engine/target/${{ matrix.target }}/release/kehikot-web-probe
+        run: |
           {
             echo "#### Where the runtime may live (${{ matrix.arch }})"
             echo
@@ -199,12 +208,12 @@ jobs:
           }
           try "beside the app, sandbox first" "$PROBE" --runtime "$RUNTIME"
           try "beside the app, framework loaded first" "$PROBE" --runtime "$RUNTIME" --load-first
-          try "inside the app's Frameworks" "$app/Contents/MacOS/kehikot-web-probe" --runtime "$app/Contents/Frameworks/Kehikot Web Runtime"
+          try "inside the app's Frameworks" "$APP_PROBE" --runtime "$APP_RUNTIME"
 
       - name: Scenarios
         env:
-          WEB_RUNTIME: ${{ env.RUNTIME }}
-          WEB_PROBE: ${{ github.workspace }}/web-runtime/engine/target/${{ matrix.target }}/release/kehikot-web-probe
+          WEB_RUNTIME: ${{ env.APP_RUNTIME }}
+          WEB_PROBE: ${{ env.APP_PROBE }}
           WEB_LAUNCH: ${{ matrix.native && '1' || '0' }}
           WEB_SIGNED: ${{ env.SIGNED }}
         run: |
@@ -214,8 +223,7 @@ jobs:
       - name: Bench against its budgets, beside Chrome
         if: ${{ matrix.native }}
         run: |
-          bun web-runtime/bench.ts --probe web-runtime/engine/target/${{ matrix.target }}/release/kehikot-web-probe \
-            --runtime "$RUNTIME" --out out/bench-${{ matrix.arch }}.json
+          bun web-runtime/bench.ts --probe "$APP_PROBE" --runtime "$APP_RUNTIME" --out out/bench-${{ matrix.arch }}.json
           bun dev/release/budgets.ts check web-runtime/budgets.json ${{ matrix.arch }} out/bench-${{ matrix.arch }}.json
 
       - uses: actions/upload-artifact@v4

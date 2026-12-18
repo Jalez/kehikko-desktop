@@ -12,7 +12,7 @@ import { join } from 'node:path'
 
 const RUNS = 3
 const REST_S = 5
-const MEASURES = ['checkMs', 'loadMs', 'initMs', 'firstFrameMs', 'shutdownMs', 'idleCores', 'memoryMb', 'helpers', 'leftovers'] as const
+const MEASURES = ['checkMs', 'loadMs', 'initMs', 'firstFrameMs', 'shutdownMs', 'idleCores', 'memoryMb', 'helpers', 'leftovers', 'helpersGoneMs'] as const
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const PAGE = "data:text/html,<!doctype html><title>probe</title><body style='margin:0;background:%23fafafa;font:16px system-ui'><h1>Kehikot web runtime</h1><p>A still page.</p>"
 

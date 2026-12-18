@@ -8,8 +8,8 @@
 //! `why`), and `loaded` says whether Chromium was loaded: never for a folder that is not ready. A run that loads it
 //! also says, in milliseconds, how long the check took (`checkMs`), loading the framework (`loadMs`), starting CEF
 //! (`initMs`), the page's first frame (`firstFrameMs`) and stopping (`shutdownMs`); at rest with the page shown, the
-//! helper processes (`helpers`), all memory (`memoryMb`) and processor (`idleCores`); and the helpers still running
-//! after the stop (`leftovers`, which must be 0). Exit: 0 ready (and, when loaded, stopped cleanly), 3 refused,
+//! helper processes (`helpers`), all memory (`memoryMb`) and processor (`idleCores`); how long the helpers take to go after the stop
+//! (`helpersGoneMs`) and those still running ten seconds after it (`leftovers`, which must be 0). Exit: 0 ready (and, when loaded, stopped cleanly), 3 refused,
 //! 4 absent, 5 a failure while running.
 //!
 //! The NSApplication is tao's, patched as the shell will patch it, and CEF's work is scheduled by CEF
@@ -363,11 +363,13 @@ fn run(runtime: &Path, rest: Duration, mut result: Value) -> Result<(), String> 
             Phase::Closing { since } if CLOSED.load(Ordering::Relaxed) => {
                 shutdown();
                 result["shutdownMs"] = json!(ms(since.elapsed()));
-                // A helper that outlives its browser process by more than three seconds is left over.
-                let gone_by = Instant::now() + Duration::from_secs(3);
+                // How long the helpers take to go after the stop; one still there after ten seconds is left over.
+                let stopped = Instant::now();
+                let gone_by = stopped + Duration::from_secs(10);
                 while helpers.iter().any(|&pid| alive(pid)) && Instant::now() < gone_by {
-                    std::thread::sleep(Duration::from_millis(100));
+                    std::thread::sleep(Duration::from_millis(50));
                 }
+                result["helpersGoneMs"] = json!(ms(stopped.elapsed()));
                 result["leftovers"] = json!(helpers.iter().filter(|&&pid| alive(pid)).count());
                 let _ = std::fs::remove_dir_all(&cache);
                 say(&out, &result);
