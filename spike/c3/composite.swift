@@ -9,7 +9,7 @@
 // This is what the shell (Tauri, wry's WKWebView in an NSWindow) would do; Swift here only to keep the spike small.
 // The texture is drawn by Metal at the display's rate, standing in for Chromium's off-screen frames (phase 2).
 //
-//   composite <surface|none> <seconds> <out.json> [capture-dir]
+//   composite <surface|none> <seconds> <out.json> [capture-dir] [delay-frames]
 //
 // Writes one JSON object: frames presented, gaps, GPU time, the processor time of this process and of WebKit's,
 // and, when a capture directory is given, how well the texture fit the hole in window captures taken while moving.
@@ -25,6 +25,8 @@ let mode = args.count > 1 ? args[1] : "surface"
 let seconds = args.count > 2 ? Double(args[2]) ?? 6 : 6
 let outPath = args.count > 3 ? args[3] : "/tmp/c3.json"
 let captureDir = args.count > 4 ? args[4] : nil
+/// Display frames to hold each move of the layer back, so it lands when WebKit shows the page's own move.
+let delayFrames = args.count > 5 ? Int(args[5]) ?? 0 : 0
 
 let WIN = NSSize(width: 1000, height: 700)
 
@@ -190,7 +192,7 @@ final class Probe: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
     link.add(to: .main, forMode: .common)
     self.link = link
     if let dir = captureDir {
-      for (i, at) in [1.6, 2.4, 3.2, 5.0, 6.5, 7.6].enumerated() {
+      for (i, at) in [0.9, 1.3, 1.7, 2.1, 2.5, 2.9, 3.3, 3.7, 5.0, 6.5, 7.6].enumerated() {
         DispatchQueue.main.asyncAfter(deadline: .now() + at) { self.capture(dir: dir, n: i) }
       }
     }
@@ -205,10 +207,18 @@ final class Probe: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
     // CSS pixels from the top left; the layer's parent is not flipped, so y counts from the bottom.
     let r = CGRect(x: x, y: Double(WIN.height) - y - h, width: w, height: h)
     lastHole = r
+    if delayFrames > 0 {
+      DispatchQueue.main.asyncAfter(deadline: .now() + Double(delayFrames) / 60) { self.place(r) }
+    } else {
+      place(r)
+    }
+  }
+
+  func place(_ r: CGRect) {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     layer.frame = r
-    layer.isHidden = h < 1 || surfaces == nil
+    layer.isHidden = r.height < 1 || surfaces == nil
     CATransaction.commit()
   }
 
@@ -268,6 +278,25 @@ final class Probe: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
     let l = firstTexture(xs) { ($0, midY) }, r = firstTexture(xs.reversed()) { ($0, midY) }
     let t = firstTexture(ys) { (midX, $0) }, b = firstTexture(ys.reversed()) { (midX, $0) }
     func off(_ v: Double?, _ want: Double) -> Any { v.map { (($0 - want) * 2).rounded() / 2 } ?? "none" }
+    // What a person sees: between the container's drawn border (green) and the texture, pixels of neither — the
+    // window showing through where the layer has not arrived. Walked out from each edge of the texture, in steps of
+    // half a CSS pixel, until the border.
+    func gap(from start: Double?, step: Double, _ point: (Double) -> (Double, Double)) -> Any {
+      guard let start else { return "no texture" }
+      var v = start, n = 0.0
+      while n < 80 {
+        v += step
+        let k = kind(at(point(v).0, point(v).1))
+        if k == "page" { break }  // the green border (or the header)
+        if k == "texture" { continue }
+        n += abs(step)
+      }
+      return n
+    }
+    let gaps: [String: Any] = holeH > 0 ? [
+      "left": gap(from: l, step: -0.5) { ($0, midY) }, "right": gap(from: r, step: 0.5) { ($0, midY) },
+      "top": gap(from: t, step: -0.5) { (midX, $0) }, "bottom": gap(from: b, step: 0.5) { (midX, $0) },
+    ] : [:]
     // Texture anywhere on a coarse grid of the whole window, outside the hole: what shows where it must not.
     var stray = 0, grid = 0
     for gy in stride(from: 5.0, to: Double(WIN.height), by: 10) {
@@ -281,7 +310,7 @@ final class Probe: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
     // The menu is at 180,40 in the box (offset by the 3 px border and 28 px header) and must cover the texture.
     let menu = holeH > 0 ? kind(at(left + 180 + 100 - 3, top + 40 + 70 - 28 - 3)) : "folded"
     captures.append(["n": n, "hole": [left, top, holeW, holeH],
-                     "edgeOffsetPx": holeH > 0 ? ["left": off(l, left), "right": off(r, left + holeW - 0.5), "top": off(t, top), "bottom": off(b, top + holeH - 0.5)] : [:],
+                     "gapPx": gaps, "edgeOffsetPx": holeH > 0 ? ["left": off(l, left), "right": off(r, left + holeW - 0.5), "top": off(t, top), "bottom": off(b, top + holeH - 0.5)] : [:],
                      "texturePointsOutsideHole": stray, "gridPoints": grid, "menuCentre": menu])
   }
 
@@ -292,6 +321,7 @@ final class Probe: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
     let gpu = (surfaces?.gpuMs ?? []).sorted()
     let out: [String: Any] = [
       "mode": mode,
+      "delayFrames": delayFrames,
       "seconds": span,
       "texturesPresented": presented.count,
       "texturesPerSecond": Double(presented.count) / span,
