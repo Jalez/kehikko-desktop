@@ -23,3 +23,15 @@ jobs:
           sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
           system_profiler SPDisplaysDataType
           swiftc -O spike/c3/gpu.swift -o /tmp/gpu && /tmp/gpu
+      - name: The texture under the webview (phase 1)
+        run: |
+          swiftc -O spike/c3/composite.swift -o /tmp/composite
+          mkdir -p out/none out/surface
+          # The webview alone, then with the texture: what the texture adds.
+          /tmp/composite none 8 out/none.json out/none
+          /tmp/composite surface 8 out/surface.json out/surface
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: c3-phase1
+          path: out/
