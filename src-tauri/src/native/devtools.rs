@@ -59,6 +59,8 @@ pub fn serve(
                     msg=ws.next()=>{
                         match msg{
                             Some(Ok(Message::Text(text)))=>{
+                                #[cfg(feature="native-bench")]
+                                let received = super::trace::stamp();
                                 let key=id.clone();
                                 if ui(&app,move||{
                                     let wheel = text.contains("mouseWheel") &&
@@ -74,7 +76,7 @@ pub fn serve(
                                         Some((view.browser.host()?, repaint, rate))
                                     }).ok_or("Closed")?;
                                     #[cfg(feature="native-bench")]
-                                    super::trace::input(&text);
+                                    super::trace::input(&text, received);
                                     if text.contains("\"Input.") {super::interactive();}
                                     host.send_dev_tools_message(Some(text.as_bytes()));
                                     if let Some(rate) = rate {
@@ -84,6 +86,8 @@ pub fn serve(
                                         host.invalidate(PaintElementType::VIEW);
                                         super::schedule(0);
                                     }
+                                    #[cfg(feature="native-bench")]
+                                    if wheel { super::trace::flush(); }
                                     Ok(())
                                 }).await.is_err(){return;}
                             }

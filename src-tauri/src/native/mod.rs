@@ -188,7 +188,11 @@ async fn pump(app: AppHandle) {
                 return Err("Stopped".into());
             }
             DEADLINE.lock().unwrap().take();
+            #[cfg(feature = "native-bench")]
+            trace::event("pump");
             do_message_loop_work();
+            #[cfg(feature = "native-bench")]
+            trace::event("return");
             recover_scroll();
             end_input(false);
             schedule(33);

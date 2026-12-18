@@ -13,7 +13,7 @@ export class Bench {
 
   line(text:string) {
     if (text.startsWith('native-window ')) this.window = text.split(' ')[1].trim()
-    if (text.startsWith('native-trace ')) this.log += text+'\n'
+    if (text.startsWith('native-trace ') || text.startsWith('native-events ')) this.log += text+'\n'
   }
 
   run(...cmd:string[]) {
@@ -50,7 +50,7 @@ export class Bench {
       return 1000*(b.cpu-a.cpu)/(b.time-a.time)
     }
     writeFileSync(out.replace('.json','.log'),this.log)
-    console.log('Initial texture changes',this.log.slice(0,2000))
+    console.log('Initial texture changes',this.log.replace(/^native-events .*\n/gm,'').slice(0,2000))
     const cpu={idleCores:cores('idle','endIdle'),scrollCores:cores('scroll','endScroll')}
     console.log('CPU',cpu)
     const page=join(this.dir,'stripes.html')
@@ -62,7 +62,7 @@ export class Bench {
     }
     const visual=JSON.parse(this.run('python3',join(import.meta.dir,'pixels.py'),...Array.from({length:5},(_,i)=>'move'+i+'.png')))
     console.log('Visual measurements',visual)
-    const times=metrics(this.log,7)
+    const times=metrics(this.log,7,gap => console.log('Worst scroll gap',gap))
     const result={...times,...cpu,...visual}
     console.log('Native measurements', result)
     writeFileSync(out,JSON.stringify(result,null,2))

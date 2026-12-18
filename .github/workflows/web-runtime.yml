@@ -252,10 +252,14 @@ jobs:
         timeout-minutes: 5
         run: bash web-runtime/combined/check.sh
 
-      - name: Bench against its budgets, beside Chrome
+      - name: Native desktop budgets
         if: ${{ !cancelled() && matrix.native && env.KEHIKOT_APP != '' }}
         run: |
           bun dev/release/budgets.ts check web-runtime/bench/native/budgets.json aarch64 out/bench-native.json
+
+      - name: Standalone probe and budgets
+        if: ${{ !cancelled() && matrix.native && env.KEHIKOT_APP != '' }}
+        run: |
           bun web-runtime/bench.ts --probe "$APP_PROBE" --runtime "$APP_RUNTIME" --out out/bench-${{ matrix.arch }}.json
           bun dev/release/budgets.ts check web-runtime/budgets.json ${{ matrix.arch }} out/bench-${{ matrix.arch }}.json
 

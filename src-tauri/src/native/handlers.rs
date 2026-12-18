@@ -93,6 +93,8 @@ wrap_render_handler! {
             let Some(info) = info else { return };
             if type_ == PaintElementType::default() {
 
+                #[cfg(feature = "native-bench")]
+                super::trace::event("paint");
                 super::present(&self.handler.id,info.shared_texture_io_surface);
             }
         }
