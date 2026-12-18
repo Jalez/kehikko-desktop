@@ -36,9 +36,10 @@ export async function nativeScenario(app: string) {
       for(const row of rows) bench?.line(row)
     }
   })()
-  const timer = setTimeout(() => result.reject(new Error('Native shell timed out')), 60000)
+  const timer = setTimeout(() => result.reject(new Error('Native shell timed out')), 90000)
   try {
     const report = await Promise.race([result.promise, shell.exited.then(code => { throw new Error('Shell exited ' + code) })])
+    console.log('Native scenario',report)
     if (report.error) throw new Error(String(report.error))
     if (bench && output) bench.finish(output)
     return report

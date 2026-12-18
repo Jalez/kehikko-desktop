@@ -98,6 +98,7 @@ jobs:
             web-runtime/engine -> target
             web-runtime/manifest -> target
             src-tauri -> target
+          cache-on-failure: true
           key: web-runtime-${{ matrix.target }}
 
       - uses: oven-sh/setup-bun@v2
@@ -261,6 +262,7 @@ jobs:
             out/*.tar.gz
             out/bench-*.json
             out/bench-native-*.png
+            out/bench-native.log
           if-no-files-found: ignore
           retention-days: 30
 

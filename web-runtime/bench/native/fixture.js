@@ -4,25 +4,27 @@ async function bench({send,evaluate,place,url}) {
     const result = await fetch('/bench/'+label)
     if (!result.ok) throw new Error(await result.text())
   }
-  await evaluate(`document.body.innerHTML='<div style="height:60000px;background:repeating-linear-gradient(#eee 0 15px,#999 15px 30px)"></div><div id="mark" style="position:fixed;inset:0 auto auto 0;width:20px;height:20px"></div>';
+  // The marker scrolls with the document so compositor scrolls are
+  // observable even before the renderer receives the wheel event.
+  await evaluate(`document.body.style="margin:0";
+    document.body.innerHTML='<div style="height:60000px;background:repeating-linear-gradient(#eee 0 15px,#999 15px 30px)"></div><div id="mark" style="position:absolute;left:0;top:0;width:20px;height:60000px;background:repeating-linear-gradient(black,white 251px,black 502px)"></div>';
     window.flips=0;
-    for(const name of ['mousedown','keydown','wheel']) addEventListener(name,()=>document.getElementById('mark').style.background='rgb('+(++flips*31%256)+',0,0)',{passive:true});
-    document.getElementById('mark').style.background='black';true`)
+    for(const name of ['mousedown','keydown']) addEventListener(name,()=>document.getElementById('mark').style.filter='invert('+(++flips%2)+')'); true`)
   await wait(800)
   await phase('idle')
   await wait(3000)
   await phase('endIdle')
   const mouse = (type,args) => send('Input.dispatchMouseEvent',{x:80,y:70,type,...args})
-  const wheel = () => mouse('mouseWheel',{deltaX:0,deltaY:30})
+  const wheel = () => mouse('mouseWheel',{deltaX:0,deltaY:23})
   for (let i=0;i<7;i++) {
     await mouse('mousePressed',{button:'left',clickCount:1})
     await mouse('mouseReleased',{button:'left',clickCount:1})
-    await wait(180)
+    await wait(350)
     await send('Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65})
     await send('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65})
-    await wait(180)
+    await wait(350)
     await wheel()
-    await wait(180)
+    await wait(350)
   }
   await phase('scroll')
   const start = performance.now()

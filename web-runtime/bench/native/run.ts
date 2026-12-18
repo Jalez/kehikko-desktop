@@ -39,9 +39,10 @@ export class Bench {
       const a=this.samples[start], b=this.samples[end]
       return 1000*(b.cpu-a.cpu)/(b.time-a.time)
     }
-    const times=metrics(this.log,7)
+    writeFileSync(out.replace('.json','.log'),this.log)
+    console.log('Initial texture changes',this.log.slice(0,2000))
     const cpu={idleCores:cores('idle','endIdle'),scrollCores:cores('scroll','endScroll')}
-    console.log('Input and CPU',times,cpu)
+    console.log('CPU',cpu)
     const page=join(this.dir,'stripes.html')
     writeFileSync(page,'<!doctype html><style>html,body{margin:0;height:100%;background:repeating-linear-gradient(90deg,magenta 0 2px,cyan 2px 4px)}</style><body></body>')
     this.run('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','--headless','--no-first-run',
@@ -50,6 +51,8 @@ export class Bench {
       copyFileSync(join(this.dir,name+'.png'),out.replace('.json','-'+name+'.png'))
     }
     const visual=JSON.parse(this.run('python3',join(import.meta.dir,'pixels.py'),...Array.from({length:5},(_,i)=>'move'+i+'.png')))
+    console.log('Visual measurements',visual)
+    const times=metrics(this.log,7)
     const result={...times,...cpu,...visual}
     console.log('Native measurements', result)
     writeFileSync(out,JSON.stringify(result,null,2))
