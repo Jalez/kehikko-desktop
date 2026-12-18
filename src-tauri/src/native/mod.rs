@@ -5,6 +5,7 @@ mod handlers;
 mod layer;
 #[path = "../../../web-runtime/engine/src/nsapp.rs"]
 mod nsapp;
+mod scroll;
 #[cfg(feature = "native-bench")]
 #[path = "../../../web-runtime/bench/native/trace.rs"]
 mod trace;
@@ -25,6 +26,7 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::{oneshot, Notify};
 
 struct Surface {
+    scroll: RefCell<scroll::Scroll>,
     browser: Browser,
     layer: Retained<CALayer>,
     size: handlers::Size,
@@ -244,6 +246,7 @@ fn present(id: &str, ptr: *mut std::ffi::c_void) {
         if let Some(view) = views.get(id) {
             #[cfg(feature = "native-bench")]
             trace::frame(ptr);
+            view.scroll.borrow_mut().painted(Instant::now());
             layer::present(&view.layer, ptr)
         }
     });
@@ -299,6 +302,7 @@ pub async fn native_open(window: tauri::WebviewWindow) -> Result<Value, String> 
             views.insert(
                 id.clone(),
                 Surface {
+                    scroll: RefCell::default(),
                     browser,
                     layer,
                     size,
@@ -333,6 +337,9 @@ pub fn native_place(
             let v = views.get(&surface)?;
             let host = v.browser.host()?;
             layer::place(&v.layer, rect, hidden);
+            if hidden {
+                v.scroll.take();
+            }
             let mut size = v.size.lock().unwrap();
             let old = *size;
             if !hidden {

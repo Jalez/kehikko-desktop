@@ -61,11 +61,23 @@ pub fn serve(
                             Some(Ok(Message::Text(text)))=>{
                                 let key=id.clone();
                                 if ui(&app,move||{
-                                    let host=VIEWS.with_borrow(|views|views.get(&key)?.browser.host()).ok_or("Closed")?;
+                                    let wheel = text.contains("mouseWheel") &&
+                                        serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|msg|
+                                            msg["method"] == "Input.dispatchMouseEvent" && msg["params"]["type"] == "mouseWheel");
+                                    let (host, repaint) = VIEWS.with_borrow(|views| {
+                                        let view = views.get(&key)?;
+                                        let repaint = wheel && view.scroll.borrow_mut()
+                                            .wheel(std::time::Instant::now(), view.layer.isHidden());
+                                        Some((view.browser.host()?, repaint))
+                                    }).ok_or("Closed")?;
                                     #[cfg(feature="native-bench")]
                                     super::trace::input(&text);
                                     if text.contains("\"Input.") {super::interactive();}
                                     host.send_dev_tools_message(Some(text.as_bytes()));
+                                    if repaint {
+                                        host.invalidate(PaintElementType::VIEW);
+                                        super::schedule(0);
+                                    }
                                     Ok(())
                                 }).await.is_err(){return;}
                             }

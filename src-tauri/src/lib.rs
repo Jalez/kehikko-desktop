@@ -97,6 +97,10 @@ use std::sync::Mutex;
 use std::time::Duration;
 #[cfg(all(target_os="macos", feature="native-web"))]
 mod native;
+// Exercise the pure repaint policy in the default Rust CI without linking CEF.
+#[cfg(all(test, not(all(target_os = "macos", feature = "native-web"))))]
+#[path = "native/scroll.rs"]
+mod scroll;
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 /// The process group of the host we started, or 0 for "we started nothing".
