@@ -13,7 +13,7 @@ checkout() {
   git -C "$1" checkout --quiet --detach FETCH_HEAD
 }
 checkout "$work/browser" kehikko-browser b71d7c1f39ad5487d82c27ec7c1b04edeb608935
-checkout "$work/host" kehikko 1a8b3c6247a96aa63664c392a342445fbdcbbae4
+checkout "$work/host" kehikko 0b1d32b7525a5a81de3eadb967052bec45bdd43e
 (
   cd "$work/browser"
   bun install --frozen-lockfile
@@ -25,8 +25,17 @@ checkout "$work/host" kehikko 1a8b3c6247a96aa63664c392a342445fbdcbbae4
 )
 (
   cd "$work/host"
-  ln -s "$work/browser/node_modules" node_modules
+  bun install --frozen-lockfile
+  bun run build
+  test -f dist/assets/nativeLayer-*.js
   cp "$fixture/h1-harness.ts" .
-  bun build h1-harness.ts --target browser --outfile h1-harness.js
+  # Same Vite config, separate entry for the controlled iframe test.
+  node --input-type=module <<'JS'
+import { build } from 'vite'
+await build({ build: {outDir:'harness',rollupOptions:{
+  input:'h1-harness.ts',preserveEntrySignatures:'strict',
+  output:{entryFileNames:'h1.js',chunkFileNames:'[name]-[hash].js'}
+}}})
+JS
 )
 bun "$fixture/run.ts" "$app" "$work/browser" "$work/host"

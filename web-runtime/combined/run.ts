@@ -1,11 +1,14 @@
 import {join,resolve} from 'node:path'
-import {mkdtempSync,existsSync} from 'node:fs'
+import {mkdtempSync,existsSync,readdirSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 const [app,browser,host]=Bun.argv.slice(2)
 const dir=mkdtempSync(join(tmpdir(),'combined-'))
 const config=join(dir,'private.json')
 const result=Promise.withResolvers<void>()
 let visited=false, received=false, viewer=''
+const production=readdirSync(join(host,'dist/assets')).find(name=>/^nativeLayer-[\w-]+\.js$/.test(name))
+if(!production) throw Error('Missing production nativeLayer')
+let harnessLoaded=false, productionLoaded=false
 const server=Bun.serve({
   hostname:'127.0.0.1',port:0,
   async fetch(req){
@@ -17,7 +20,7 @@ const server=Bun.serve({
     }
     if(path==='/result'){
       const report=await req.json()
-      if(report.ok) result.resolve()
+      if(report.ok && harnessLoaded && productionLoaded) result.resolve()
       else result.reject(Error('Combined check failed at '+report.error))
     }
     if(path==='/loaded') visited=true
@@ -25,7 +28,19 @@ const server=Bun.serve({
     if(path==='/visited'||path==='/received'){
       return new Response('',{status:(path==='/visited'?visited:received)?200:404})
     }
-    if(path==='/h1.js')return new Response(Bun.file(join(host,'h1-harness.js')))
+    if(path==='/production-check'){
+      return new Response(`<!doctype html><div id="root"></div><script type="module">
+        await import('/assets/${production}')
+        parent.postMessage('imported',location.origin)
+      </script>`,{headers:{'Content-Type':'text/html'}})
+    }
+    if(/^\/(assets|harness)\/[\w.-]+\.(js|css)$/.test(path)){
+      const harness=path.startsWith('/harness/')
+      if(path==='/assets/'+production) productionLoaded=true
+      if(path.startsWith('/harness/nativeLayer-')) harnessLoaded=true
+      if(path.includes('nativeLayer-')) console.log('WebKit requested',path)
+      return new Response(Bun.file(join(host,harness?'':'dist',path)))
+    }
     if(path==='/'||path==='/site')return new Response(Bun.file(join(import.meta.dir,path==='/'?'page.html':'site.html')))
     return new Response('ok')
   }

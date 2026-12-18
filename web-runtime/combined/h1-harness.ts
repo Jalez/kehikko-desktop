@@ -1,6 +1,6 @@
 import { contextSchema } from 'kehikot-module-protocol'
 import { Conversation } from './src/host/conversation.ts'
-import { nativeFrame } from './src/host/nativeLayer.ts'
+import { nativeOnDemand as nativeFrame } from './src/host/nativeOnDemand.ts'
 
 function local(value: string | URL) {
   const url = new URL(value)

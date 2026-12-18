@@ -1,6 +1,6 @@
 <!doctype html><meta charset="utf-8"><body style="margin:0">
 <script type="module">
-import {mountH1} from './h1.js'
+import {mountH1} from './harness/h1.js'
 const sleep = n=>new Promise(r=>setTimeout(r,n))
 async function until(test,label){
   for(let i=0;i<200;i++){
@@ -37,8 +37,18 @@ async function check(){
   await until(visible,'show')
   h.dispose()
   await until(()=>!visible(),'cleanup')
+  // Separately import the untouched production chunk and its real entry
+  // dependencies, away from the test harness and after closing Browser.
+  const probe=document.createElement('iframe')
+  let imported=false
+  addEventListener('message',e=>{
+    if(e.origin===location.origin && e.source===probe.contentWindow && e.data==='imported') imported=true
+  })
+  probe.src='/production-check'
+  document.body.append(probe)
+  await until(()=>imported,'production import')
   return {ok:true}
 }
-check().catch(e=>({error:['placement','navigation','viewer input','viewer isolation','IME and pointer delivery','decoded snapshot','restore','hide','show','cleanup'].includes(e.message)?e.message:'host exception'}))
+check().catch(e=>({error:['production import','placement','navigation','viewer input','viewer isolation','IME and pointer delivery','decoded snapshot','restore','hide','show','cleanup'].includes(e.message)?e.message:'host exception'}))
   .then(body=>fetch('/result',{method:'POST',body:JSON.stringify(body)}))
 </script>
