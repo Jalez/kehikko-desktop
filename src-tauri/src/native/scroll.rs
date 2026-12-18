@@ -28,7 +28,7 @@ impl Scroll {
                 self.resume_after = Some(now + RECOVERY);
                 return Some(BASE_FPS);
             }
-        } else if stalled && self.resume_after.is_none_or(|at| now >= at) {
+        } else if stalled && self.resume_after.map_or(true, |at| now >= at) {
             self.boosted_until = Some(now + RECOVERY);
             return Some(RECOVERY_FPS);
         }
@@ -69,7 +69,7 @@ impl Scroll {
         // A delayed pump must not start recovery after input expired.
         if self
             .last_wheel
-            .is_none_or(|last| now.duration_since(last) >= STALL)
+            .map_or(true, |last| now.duration_since(last) >= STALL)
         {
             self.pending = false;
             return false;
