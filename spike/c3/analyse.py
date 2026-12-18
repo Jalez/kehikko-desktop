@@ -43,7 +43,8 @@ def bmp(path):
 
 def kind(c):
     r, g, b = c
-    if (r > 200 and g < 80 and b > 200) or (r < 80 and g > 200 and b > 200):
+    # Magenta, cyan, or a blend of the two where a band's edge falls between pixels (blue full, red + green ~255).
+    if b > 200 and 190 < r + g < 320 and abs(r - g) > 0 or (r > 200 and g < 80 and b > 200) or (r < 80 and g > 200 and b > 200):
         return 'texture'
     if r > 220 and g > 220 and b < 90:
         return 'menu'
@@ -78,9 +79,33 @@ def read_capture(png, tmp):
                 inside += 1
                 if k != 'texture':
                     gap += 1
+    # The gap a person sees: on each side, the rows or columns next to the border where the page is missing
+    # (dark: the window behind showing through), counted at full resolution from the border inwards.
+    edge = {}
+    if hole[3] - hole[1] > 8:
+        def dark_line(points):
+            ks = [at(x, y) for x, y in points]
+            ks = [k for k in ks if k != 'menu']
+            return bool(ks) and sum(1 for k in ks if k == 'other') > 0.6 * len(ks)
+        def run(lines):
+            n = 0
+            for pts in lines:
+                if not dark_line(pts):
+                    break
+                n += 1
+            return n
+        xs = range(hole[0] + 4, hole[2] - 4, 3)
+        ys = range(hole[1] + 4, hole[3] - 4, 3)
+        edge = {
+            'top': run([[(x, y) for x in xs] for y in range(hole[1], hole[1] + 60)]),
+            'bottom': run([[(x, y) for x in xs] for y in range(hole[3], hole[3] - 60, -1)]),
+            'left': run([[(x, y) for y in ys] for x in range(hole[0], hole[0] + 60)]),
+            'right': run([[(x, y) for y in ys] for x in range(hole[2], hole[2] - 60, -1)]),
+        }
     stray = sum(1 for y in range(0, 700, 4) for x in range(0, 1000, 4)
                 if not (L - 2 <= x <= R + 2 and T - 2 <= y <= B + 2) and at(x, y) == 'texture')
-    return {'gapPercent': 100.0 * gap / inside if inside else 0.0, 'strayPoints': stray, 'folded': hole[3] - hole[1] <= 4}
+    return {'gapPercent': 100.0 * gap / inside if inside else 0.0, 'edgeGapPx': max(edge.values()) if edge else 0, 'edges': edge,
+            'strayPoints': stray, 'folded': hole[3] - hole[1] <= 4}
 
 
 PHASE = {'move-start': 'moving', 'fold': 'folded', 'still': 'still', 'settled': 'still', 'end': 'still'}
@@ -127,15 +152,15 @@ for scale in (1, 2):
     print()
 
 print('## The container dragged and folded: the live layer, and the snapshot remedy\n')
-print('Gap: share of the hole (menu excepted) not showing the page. Stray: texture found outside the container.\n')
-print('| | mode | captures | gap % median | gap % worst | captures with a gap over 1% | stray points, worst |')
-print('|---|---|---|---|---|---|---|')
+print('Edge gap: rows or columns of missing page next to the container\'s border (CSS px, the worst side). Gap: share of the hole (menu excepted) not showing the page. Stray: texture found outside the container.\n')
+print('| | mode | captures | edge gap px, median | edge gap px, worst | captures with an edge gap | gap % worst | stray points, worst |')
+print('|---|---|---|---|---|---|---|---|')
 detail = []
 for scale in (1, 2):
     for mode in ('plain', 'snap'):
         j = load(f'{mode}-{scale}.json')
         if not j:
-            print(f'| {scale}× | {mode} | — (no run) | | | | |')
+            print(f'| {scale}× | {mode} | — (no run) | | | | | |')
             continue
         caps = os.path.join(out, f'{mode}-{scale}')
         by = {}
@@ -151,7 +176,8 @@ for scale in (1, 2):
         for phase in ('moving', 'folded', 'still'):
             rs = by.get(phase, [])
             gaps = [r['gapPercent'] for r in rs]
-            print(f"| {scale}× {phase} | {mode} | {len(rs)} | {fmt(med(gaps), 1)} | {fmt(max(gaps) if gaps else None, 1)} | {sum(1 for x in gaps if x > 1)} | {max((r['strayPoints'] for r in rs), default=0)} |")
+            e = [r['edgeGapPx'] for r in rs]
+            print(f"| {scale}× {phase} | {mode} | {len(rs)} | {fmt(med(e))} | {fmt(max(e) if e else None)} | {sum(1 for x in e if x > 0)} | {fmt(max(gaps) if gaps else None, 1)} | {max((r['strayPoints'] for r in rs), default=0)} |")
         page = j.get('page') or {}
         detail.append(f"- {scale}× {mode}: frames presented while moving {fmt(j.get('framesPerSecondMoving'), 1)}/s, hole messages {fmt(j.get('holeMessagesPerSecondMoving'), 1)}/s; "
                       f"cores still {cores(j, 'coresStill')}, moving {cores(j, 'coresMoving')}"
