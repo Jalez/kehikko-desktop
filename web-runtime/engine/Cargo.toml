@@ -26,4 +26,5 @@ kehikot-web-runtime-manifest = { path = "../manifest" }
 # The shell's windowing at the shell's version (Tauri 2.12.1): the probe runs CEF under the NSApplication the app has.
 tao = "=0.37.1"
 objc2 = "=0.6.4"
+libc = "0.2"
 serde_json = "1"

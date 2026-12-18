@@ -226,11 +226,29 @@ fn ms(d: Duration) -> f64 {
     (d.as_secs_f64() * 10_000.0).round() / 10.0
 }
 
+// Sample outside loadMs. Process CPU can include other threads. Faults and switches
+// are context for a slow library load, not a diagnosis of disk or scheduler latency.
+fn usage() -> Option<libc::rusage> {
+    let mut sample = std::mem::MaybeUninit::uninit();
+    // SAFETY: getrusage writes the supplied rusage on success only.
+    unsafe {
+        if libc::getrusage(libc::RUSAGE_SELF, sample.as_mut_ptr()) != 0 {
+            return None;
+        }
+        Some(sample.assume_init())
+    }
+}
+
+fn cpu_us(sample: &libc::rusage) -> i64 {
+    let micros = |t: libc::timeval| t.tv_sec * 1_000_000 + i64::from(t.tv_usec);
+    micros(sample.ru_utime) + micros(sample.ru_stime)
+}
+
 enum Phase {
     Starting,
     Loading { created: Instant, _browser: Browser },
     Resting { until: Instant, before: Vec<(u32, u64, f64, String)>, at: Instant, browser: Browser },
-    Closing { since: Instant },
+    Closing { since: Instant, sampled: Instant, requested: Instant, returned: Instant },
 }
 
 fn main() -> ExitCode {
@@ -282,6 +300,7 @@ fn run(runtime: &Path, rest: Duration, mut result: Value) -> Result<(), String> 
     let out = arg("--out");
     let framework = runtime.join(manifest::FRAMEWORK);
     let library = framework.join("Chromium Embedded Framework");
+    let before_load = usage();
     let loading = Instant::now();
     let c_path = std::ffi::CString::new(library.to_string_lossy().as_bytes()).map_err(|_| "a NUL in the runtime's path")?;
     if load_library(Some(unsafe { &*c_path.as_ptr() })) != 1 {
@@ -289,6 +308,7 @@ fn run(runtime: &Path, rest: Duration, mut result: Value) -> Result<(), String> 
     }
     result["loaded"] = json!(true);
     result["loadMs"] = json!(ms(loading.elapsed()));
+    let after_load = usage();
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
 
     // The shell's order: its event loop first (that makes tao's NSApplication the application), then CEF made to fit.
@@ -356,6 +376,7 @@ fn run(runtime: &Path, rest: Duration, mut result: Value) -> Result<(), String> 
                 None => Phase::Loading { created, _browser },
             },
             Phase::Resting { until, before, at, browser } if now >= until => {
+                let sampled = Instant::now();
                 let after = tree();
                 let used: f64 = after.iter().map(|p| p.2).sum::<f64>() - before.iter().map(|p| p.2).sum::<f64>();
                 let me = std::process::id();
@@ -365,14 +386,35 @@ fn run(runtime: &Path, rest: Duration, mut result: Value) -> Result<(), String> 
                 result["memoryMb"] = json!((after.iter().map(|p| p.1).sum::<u64>() as f64 / 1024.0).round());
                 result["idleCores"] = json!((used / now.duration_since(at).as_secs_f64() * 1000.0).round() / 1000.0);
                 result["framesAtRest"] = json!(FRAMES.load(Ordering::Relaxed));
+                let requested = Instant::now();
                 if let Some(host) = browser.host() {
                     host.close_browser(1);
                 }
-                Phase::Closing { since: now }
+                Phase::Closing { since: now, sampled, requested, returned: Instant::now() }
             }
-            Phase::Closing { since } if CLOSED.load(Ordering::Relaxed) => {
+            Phase::Closing { since, sampled, requested, returned } if CLOSED.load(Ordering::Relaxed) => {
+                let stopping = Instant::now();
                 shutdown();
-                result["shutdownMs"] = json!(ms(since.elapsed()));
+                let elapsed = since.elapsed();
+                result["shutdownMs"] = json!(ms(elapsed));
+                // Serialize only after both measured intervals. The wait ends when
+                // the event loop observes CLOSED, including any intervening pump.
+                result["shutdownPhasesMs"] = json!({
+                    "pumpAndDispatch": ms(sampled - since),
+                    "restAccounting": ms(requested - sampled),
+                    "closeRequest": ms(returned - requested),
+                    "waitForClose": ms(stopping - returned),
+                    "cefShutdown": ms(elapsed - (stopping - since)),
+                });
+                if let (Some(a), Some(b)) = (&before_load, &after_load) {
+                    result["loadUsage"] = json!({
+                        "cpuUs": cpu_us(b) - cpu_us(a),
+                        "minorFaults": b.ru_minflt - a.ru_minflt,
+                        "majorFaults": b.ru_majflt - a.ru_majflt,
+                        "voluntarySwitches": b.ru_nvcsw - a.ru_nvcsw,
+                        "involuntarySwitches": b.ru_nivcsw - a.ru_nivcsw,
+                    });
+                }
                 // Chromium's utility helpers quit when this process does (their link to it closes), not at shutdown:
                 // the helpers are named here, and whoever ran the probe checks they are gone once it has exited.
                 result["helperPids"] = json!(helpers.iter().map(|h| h.0).collect::<Vec<_>>());

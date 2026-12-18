@@ -1454,6 +1454,7 @@ version = "0.1.0"
 dependencies = [
  "cef",
  "kehikot-web-runtime-manifest",
+ "libc",
  "objc2",
  "serde_json",
  "tao",
