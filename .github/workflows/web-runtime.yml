@@ -94,6 +94,7 @@ jobs:
           workspaces: |
             web-runtime/engine -> target
             web-runtime/manifest -> target
+            src-tauri -> target
           key: web-runtime-${{ matrix.target }}
 
       - uses: oven-sh/setup-bun@v2
@@ -210,12 +211,32 @@ jobs:
           try "beside the app, framework loaded first" "$PROBE" --runtime "$RUNTIME" --load-first
           try "inside the app's Frameworks" "$APP_PROBE" --runtime "$APP_RUNTIME"
 
+      # Delivery: the runtime inside Kehikot.app, as release.yml puts it there (bundle.ts tauri-config). The shell is
+      # built without the host and without signing (a pull request has no identity); the probe then runs from the
+      # app's Contents/MacOS, so the app is the one Chromium's sandbox reads inside, as it will be for the shell.
+      - name: Inside Kehikot.app
+        if: ${{ matrix.native }}
+        run: |
+          npm ci
+          bun web-runtime/bundle.ts tauri-config --dir "$RUNTIME" --out "$RUNNER_TEMP/web-runtime.conf.json"
+          npx tauri build --target ${{ matrix.target }} --bundles app,dmg --config "$RUNNER_TEMP/web-runtime.conf.json"
+          bundle="src-tauri/target/${{ matrix.target }}/release/bundle"
+          app="$bundle/macos/Kehikot.app"
+          cp web-runtime/engine/target/${{ matrix.target }}/release/kehikot-web-probe "$app/Contents/MacOS/kehikot-web-probe"
+          echo "KEHIKOT_APP=$GITHUB_WORKSPACE/$app" >> "$GITHUB_ENV"
+          {
+            echo "#### Kehikot.app with the web runtime (${{ matrix.arch }}, without the host)"
+            echo
+            echo "- app: $(( $(du -sk "$app" | cut -f1) / 1024 )) MB; disk image: $(( $(stat -f %z "$(ls "$bundle"/dmg/*.dmg)") / 1048576 )) MB"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Scenarios
         env:
           WEB_RUNTIME: ${{ env.APP_RUNTIME }}
           WEB_PROBE: ${{ env.APP_PROBE }}
           WEB_LAUNCH: ${{ matrix.native && '1' || '0' }}
           WEB_SIGNED: ${{ env.SIGNED }}
+          WEB_APP: ${{ env.KEHIKOT_APP }}
         run: |
           echo "#### Scenarios (${{ matrix.arch }})" >> "$GITHUB_STEP_SUMMARY"
           bun test web-runtime/behaviour

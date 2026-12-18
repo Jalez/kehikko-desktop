@@ -12,6 +12,24 @@ Feature: The web runtime
     And the page drew a frame
     And no helper process is left once it stops
 
+  @app
+  Scenario: Inside Kehikot.app the runtime shows a page
+    Given Kehikot.app built with the runtime
+    When the probe starts it from inside the app
+    Then it is "ready"
+    And Chromium was loaded
+    And the page drew a frame
+    And no helper process is left once it stops
+
+  @app
+  Scenario: Inside Kehikot.app a missing helper is refused before anything loads
+    Given a copy of Kehikot.app built with the runtime
+    And "Contents/Frameworks/Kehikot Web Helper (Renderer).app/Contents/Info.plist" is removed from it
+    When the probe starts it from inside the app
+    Then it is "refused"
+    And the reason names "Kehikot Web Helper (Renderer).app/Contents/Info.plist"
+    And Chromium was not loaded
+
   Scenario: Without a runtime nothing is loaded
     Given no runtime
     When the probe starts it

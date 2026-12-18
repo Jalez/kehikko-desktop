@@ -10,6 +10,8 @@
 //     build: it runs on the machine that built it and nowhere else).
 //   bun web-runtime/bundle.ts archive --dir <folder> --out <tar.gz>
 //     After `kehikot-web-seal` wrote runtime.json: the folder as one archive, links kept.
+//   bun web-runtime/bundle.ts tauri-config --dir <folder> --out <json>
+//     After sealing: the config that puts the runtime inside Kehikot.app (`tauriConfig`).
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 
@@ -119,6 +121,23 @@ function archive(dir: string, out: string) {
   console.log(`${out}: ${statSync(out).size} bytes`)
 }
 
+/**
+ * The Tauri config (merged with `--config`) that puts a sealed runtime folder in the app: the framework and the
+ * helper apps in `Contents/Frameworks`, runtime.json as `Contents/Resources/web-runtime.json`. Tauri copies these
+ * as they are and does not sign them again: each keeps the signature `sign` gave it, and the app's own signature
+ * seals them in.
+ */
+export function tauriConfig(dir: string): { bundle: { macOS: { files: Record<string, string> } } } {
+  const root = resolve(dir)
+  const files: Record<string, string> = {}
+  for (const name of readdirSync(root).sort()) {
+    if (name === 'runtime.json') files['Resources/web-runtime.json'] = join(root, name)
+    else files[`Frameworks/${name}`] = join(root, name)
+  }
+  if (!files['Resources/web-runtime.json']) throw new Error(`${dir} is not sealed: run kehikot-web-seal first`)
+  return { bundle: { macOS: { files } } }
+}
+
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name)
   return i >= 0 ? args[i + 1] : undefined
@@ -137,8 +156,9 @@ if (import.meta.main) {
   if (step === 'assemble') assemble(need('--cef'), need('--helper'), need('--out'))
   else if (step === 'sign') sign(need('--dir'), flag(args, '--identity') || undefined)
   else if (step === 'archive') archive(need('--dir'), need('--out'))
+  else if (step === 'tauri-config') writeFileSync(need('--out'), `${JSON.stringify(tauriConfig(need('--dir')), null, 2)}\n`)
   else {
-    console.error('usage: bundle.ts assemble|sign|archive …')
+    console.error('usage: bundle.ts assemble|sign|archive|tauri-config …')
     process.exit(2)
   }
 }

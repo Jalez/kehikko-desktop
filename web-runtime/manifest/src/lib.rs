@@ -122,7 +122,19 @@ pub fn read_folder(dir: &Path) -> std::io::Result<BTreeMap<String, Entry>> {
     Ok(files)
 }
 
+/// The folder's names, without reading a byte of any file: what `Bytes::CoveredBySignature` compares.
+fn list_folder(dir: &Path) -> std::io::Result<BTreeMap<String, Entry>> {
+    let mut files = BTreeMap::new();
+    walk_with(dir, dir, &mut files, false)?;
+    files.remove(MANIFEST);
+    Ok(files)
+}
+
 fn walk(top: &Path, dir: &Path, into: &mut BTreeMap<String, Entry>) -> std::io::Result<()> {
+    walk_with(top, dir, into, true)
+}
+
+fn walk_with(top: &Path, dir: &Path, into: &mut BTreeMap<String, Entry>, hashed: bool) -> std::io::Result<()> {
     let mut names: Vec<_> = fs::read_dir(dir)?.collect::<Result<_, _>>()?;
     names.sort_by_key(|e| e.file_name());
     for entry in names {
@@ -132,9 +144,9 @@ fn walk(top: &Path, dir: &Path, into: &mut BTreeMap<String, Entry>) -> std::io::
         if kind.is_symlink() {
             into.insert(rel, Entry::Link(fs::read_link(&path)?.to_string_lossy().into_owned()));
         } else if kind.is_dir() {
-            walk(top, &path, into)?;
+            walk_with(top, &path, into, hashed)?;
         } else {
-            into.insert(rel, Entry::File(hash(&path)?));
+            into.insert(rel, Entry::File(if hashed { hash(&path)? } else { String::new() }));
         }
     }
     Ok(())
@@ -182,13 +194,40 @@ impl Status {
     }
 }
 
+/// Where the manifest goes inside an app, from its `Contents`: codesign refuses a file that is not code in
+/// `Contents/Frameworks`, where the framework and the helpers are.
+pub const IN_APP_MANIFEST: &str = "Resources/web-runtime.json";
+
+/// Whether every file's bytes are hashed. Inside a signed app the code signature already covers every byte (and the
+/// system checks it as each page of code is loaded), so there the check reads the manifest and the names only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bytes {
+    Hashed,
+    CoveredBySignature,
+}
+
 /// The one check: is the folder at `dir` the runtime for CEF `cef` on `arch`, whole and unchanged?
 pub fn check(dir: &Path, cef: &str, arch: &str) -> Status {
+    check_at(dir, &dir.join(MANIFEST), cef, arch, Bytes::Hashed)
+}
+
+/// The runtime as an app holds it (`Contents/Frameworks`, the manifest at `IN_APP_MANIFEST`): absent when the app
+/// was built without it.
+pub fn check_in_app(contents: &Path, cef: &str, arch: &str) -> Status {
+    let manifest = contents.join(IN_APP_MANIFEST);
+    if !manifest.is_file() {
+        return Status::Absent;
+    }
+    check_at(&contents.join("Frameworks"), &manifest, cef, arch, Bytes::CoveredBySignature)
+}
+
+/// The check of the files under `dir` against the manifest at `manifest`.
+pub fn check_at(dir: &Path, manifest: &Path, cef: &str, arch: &str, bytes: Bytes) -> Status {
     if !dir.is_dir() {
         return Status::Absent;
     }
     let refused = |why: String| Status::Refused { why };
-    let text = match fs::read_to_string(dir.join(MANIFEST)) {
+    let text = match fs::read_to_string(manifest) {
         Ok(text) => text,
         Err(_) => return refused("The runtime has no runtime.json.".into()),
     };
@@ -202,14 +241,20 @@ pub fn check(dir: &Path, cef: &str, arch: &str) -> Status {
     if manifest.cef != cef {
         return refused(format!("The runtime is CEF {}, and this app needs CEF {cef}.", manifest.cef));
     }
-    let found = match read_folder(dir) {
+    let found = match bytes {
+        Bytes::Hashed => read_folder(dir),
+        Bytes::CoveredBySignature => list_folder(dir),
+    };
+    let found = match found {
         Ok(found) => found,
         Err(e) => return refused(format!("The runtime could not be read: {e}.")),
     };
     for (path, entry) in &manifest.files {
         match found.get(path) {
             None => return refused(format!("The runtime is missing {path}.")),
-            Some(there) if there != entry => return refused(format!("{path} in the runtime is not the file it was sealed with.")),
+            Some(there) if bytes == Bytes::Hashed && there != entry => {
+                return refused(format!("{path} in the runtime is not the file it was sealed with."))
+            }
             Some(_) => {}
         }
     }
@@ -293,6 +338,27 @@ mod tests {
         assert!(Manifest::from_json(text).unwrap_err().contains("../outside"));
         let text = r#"{"format":2,"cef":"1","arch":"aarch64","files":{}}"#;
         assert!(Manifest::from_json(text).unwrap_err().contains("format 2"));
+    }
+
+    #[test]
+    fn inside_an_app_the_names_are_checked_and_the_bytes_left_to_the_signature() {
+        let dir = folder("app");
+        let contents = dir.join("Contents");
+        fs::create_dir_all(contents.join("Resources")).unwrap();
+        fs::rename(dir.join(FRAMEWORK), {
+            fs::create_dir_all(contents.join("Frameworks")).unwrap();
+            contents.join("Frameworks").join(FRAMEWORK)
+        })
+        .unwrap();
+        assert_eq!(check_in_app(&contents, CEF, "aarch64"), Status::Absent);
+        let sealed = Manifest { cef: CEF.into(), arch: "aarch64".into(), files: read_folder(&contents.join("Frameworks")).unwrap() };
+        fs::write(contents.join(IN_APP_MANIFEST), sealed.to_json()).unwrap();
+        assert_eq!(check_in_app(&contents, CEF, "aarch64"), Status::Ready { cef: CEF.into() });
+        // A changed byte is the signature's to refuse, not this check's; a missing file is this check's.
+        fs::write(contents.join("Frameworks").join(FRAMEWORK).join("Chromium Embedded Framework"), b"frameworK").unwrap();
+        assert_eq!(check_in_app(&contents, CEF, "aarch64"), Status::Ready { cef: CEF.into() });
+        fs::remove_file(contents.join("Frameworks").join(FRAMEWORK).join("Libraries").join("libEGL.dylib")).unwrap();
+        assert!(matches!(check_in_app(&contents, CEF, "aarch64"), Status::Refused { why } if why.contains("libEGL.dylib")));
     }
 
     #[test]

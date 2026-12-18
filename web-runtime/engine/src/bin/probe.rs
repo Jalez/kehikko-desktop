@@ -1,6 +1,8 @@
 //! Start a web runtime from its own folder, the way the app will, and say what it cost.
 //!
 //!   kehikot-web-probe --runtime <folder> --check          check the folder only (nothing is loaded)
+//!   kehikot-web-probe --app <some.app> …                  the runtime inside an app (Contents/Frameworks, the manifest
+//!                                                          in Contents/Resources), as the shell holds it
 //!   kehikot-web-probe --runtime <folder> [--out <json>]   check it, load it, show one page off-screen, stop
 //!   … --load-first   the helpers load the framework before their sandbox starts (a runtime outside the app)
 //!
@@ -232,14 +234,21 @@ enum Phase {
 }
 
 fn main() -> ExitCode {
-    let Some(runtime) = arg("--runtime").map(PathBuf::from) else {
-        eprintln!("usage: kehikot-web-probe --runtime <folder> [--check] [--out <json>]");
-        return ExitCode::from(2);
-    };
     let out = arg("--out");
     let rest = Duration::from_secs(arg("--rest").and_then(|s| s.parse().ok()).unwrap_or(5));
     let begun = Instant::now();
-    let status = manifest::check(&runtime, manifest::CEF, manifest::this_arch());
+    // `--app`: the runtime as an app holds it, as the shell will find it in itself.
+    let (runtime, status) = if let Some(app) = arg("--app").map(PathBuf::from) {
+        let contents = app.join("Contents");
+        let status = manifest::check_in_app(&contents, manifest::CEF, manifest::this_arch());
+        (contents.join("Frameworks"), status)
+    } else if let Some(runtime) = arg("--runtime").map(PathBuf::from) {
+        let status = manifest::check(&runtime, manifest::CEF, manifest::this_arch());
+        (runtime, status)
+    } else {
+        eprintln!("usage: kehikot-web-probe (--runtime <folder> | --app <some.app>) [--check] [--out <json>]");
+        return ExitCode::from(2);
+    };
     let check_ms = ms(begun.elapsed());
     let mut result = status.to_json();
     result["checkMs"] = json!(check_ms);

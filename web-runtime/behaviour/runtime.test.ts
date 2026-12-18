@@ -3,7 +3,8 @@
 //   WEB_RUNTIME=<folder> WEB_PROBE=<kehikot-web-probe> [WEB_LAUNCH=1] [WEB_SIGNED=1] bun test web-runtime/behaviour
 //
 // Each scenario is one test, named as it is written. `@launch` scenarios start Chromium (only where the probe can:
-// the machine's own architecture), `@signed` ones read the Developer ID signature (only a signed build). Without
+// the machine's own architecture), `@signed` ones read the Developer ID signature (only a signed build), `@app` ones
+// need Kehikot.app built with the runtime and the probe in its Contents/MacOS (WEB_APP). Without
 // WEB_RUNTIME every scenario is skipped: there is nothing to try them on.
 import { expect, test } from 'bun:test'
 import { appendFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -15,9 +16,10 @@ import { leftAfter } from '../leftovers'
 
 const RUNTIME = process.env.WEB_RUNTIME
 const PROBE = process.env.WEB_PROBE
-const can = { launch: process.env.WEB_LAUNCH === '1', signed: process.env.WEB_SIGNED === '1' }
+const APP = process.env.WEB_APP
+const can = { launch: process.env.WEB_LAUNCH === '1', signed: process.env.WEB_SIGNED === '1', app: !!APP }
 
-type World = { dir?: string; result?: Record<string, unknown>; scratch: string[] }
+type World = { dir?: string; app?: string; result?: Record<string, unknown>; scratch: string[] }
 type Step = { pattern: RegExp; run: (world: World, ...args: string[]) => void }
 
 const probe = (world: World, ...flags: string[]) => {
@@ -74,6 +76,27 @@ const STEPS: Step[] = [
     run: (w) => manifest(w, (m) => void (m.arch = m.arch === 'aarch64' ? 'x86_64' : 'aarch64')),
   },
   { pattern: /^its runtime.json says it is CEF "(.+)"$/, run: (w, v) => manifest(w, (m) => void (m.cef = v)) },
+  { pattern: /^Kehikot.app built with the runtime$/, run: (w) => void (w.app = APP) },
+  {
+    pattern: /^a copy of Kehikot.app built with the runtime$/,
+    run: (w) => {
+      const into = mkdtempSync(join(tmpdir(), 'kehikot-app-'))
+      w.scratch.push(into)
+      w.app = join(into, 'Kehikot.app')
+      if (Bun.spawnSync(['cp', '-cR', APP!, w.app]).exitCode !== 0) cpSync(APP!, w.app, { recursive: true, verbatimSymlinks: true })
+      w.dir = w.app
+    },
+  },
+  {
+    pattern: /^the probe starts it from inside the app$/,
+    run: (w) => {
+      const p = Bun.spawnSync([join(w.app!, 'Contents/MacOS/kehikot-web-probe'), '--app', w.app!, '--rest', '3'], { stderr: 'pipe' })
+      const text = p.stdout.toString()
+      const start = text.indexOf('{')
+      if (start < 0) throw new Error(`the probe said nothing readable (exit ${p.exitCode}): ${p.stderr.toString().slice(-2000)}`)
+      w.result = JSON.parse(text.slice(start, text.lastIndexOf('}') + 1))
+    },
+  },
   { pattern: /^the probe starts it$/, run: (w) => probe(w) },
   { pattern: /^the probe checks it$/, run: (w) => probe(w, '--check') },
   { pattern: /^it is "(.+)"$/, run: (w, status) => expect(w.result?.status).toBe(status) },
@@ -153,7 +176,7 @@ export function parse(text: string, feature: string): Scenario[] {
 const HERE = dirname(new URL(import.meta.url).pathname)
 for (const file of readdirSync(HERE).filter((f) => f.endsWith('.feature')).sort()) {
   for (const scenario of parse(readFileSync(join(HERE, file), 'utf8'), file)) {
-    const skip = !RUNTIME || !PROBE || (scenario.tags.includes('launch') && !can.launch) || (scenario.tags.includes('signed') && !can.signed)
+    const skip = !RUNTIME || !PROBE || (scenario.tags.includes('launch') && !can.launch) || (scenario.tags.includes('signed') && !can.signed) || (scenario.tags.includes('app') && !can.app)
     test.skipIf(skip)(`${file}: ${scenario.name}`, () => {
       const world: World = { scratch: [] }
       try {
