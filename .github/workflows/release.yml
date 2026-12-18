@@ -299,6 +299,17 @@ jobs:
           spctl --assess --type open --context context:primary-signature -v "$dmg"
           gh release upload "$TAG" "$dmg" --clobber --repo "$GITHUB_REPOSITORY"
 
+      # What a person downloads, held to its size (size-budget.json, which a pull request may only tighten:
+      # dev/release/budgets.ts). Over it, the release stays a draft and the failure issue says which file.
+      - name: Hold the downloads to their size budget
+        run: |
+          case "${{ matrix.target }}" in aarch64-apple-darwin) arch=aarch64 ;; *) arch=x86_64 ;; esac
+          bundle="src-tauri/target/${{ matrix.target }}/release/bundle"
+          dmg="$(ls "$bundle"/dmg/*.dmg)"
+          updater="$(ls "$bundle"/macos/*.app.tar.gz)"
+          bun dev/release/budgets.ts check size-budget.json "app-$arch" \
+            dmg="$(stat -f %z "$dmg")" updater="$(stat -f %z "$updater")"
+
       - name: Show the notarization record
         if: always()
         run: |

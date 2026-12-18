@@ -1,0 +1,113 @@
+# Once a month: is there a newer CEF (the `cef` crate, which follows Chrome's stable releases)? If so, a pull request
+# that moves the runtime to it, measured.
+#
+# It moves the pin in both places it is spelled (web-runtime/engine/Cargo.toml, `CEF` in web-runtime/manifest),
+# updates the engine's lockfile, pushes `web-runtime/cef-<version>`, opens a pull request, and runs web-runtime.yml
+# on that branch, which builds both architectures, holds them to the size and bench budgets, runs the scenarios and
+# comments the outcome on the pull request. A pull request opened with this workflow's token starts no workflow by
+# itself; that run is how it gets its checks. Merging it is the update: a Chrome security release is a pull request
+# to merge, not a project. Nothing runs when the pin is already the newest, or when its pull request is already open.
+#
+# Needs "Allow GitHub Actions to create and approve pull requests" in the repository's Actions settings; without it
+# the branch is pushed and the run says to open the pull request by hand.
+name: cef-update
+
+on:
+  schedule:
+    - cron: '17 6 3 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: cef-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: The pin and the newest CEF
+        id: versions
+        run: |
+          pinned="$(sed -n 's/^cef = { version = "=\([^"]*\)".*/\1/p' web-runtime/engine/Cargo.toml)"
+          # The crate's version carries CEF's own after a `+` (158.1.1+158.0.7): the pin is the part before it.
+          full="$(curl -fsS -A 'kehikot-desktop-ci (cef-update.yml)' https://crates.io/api/v1/crates/cef | jq -r '.crate.max_stable_version')"
+          newest="${full%%+*}"
+          [ -n "$pinned" ] && [ -n "$newest" ] && [ "$newest" != null ] || { echo "::error::Could not read the pin ($pinned) or the newest cef ($newest)."; exit 1; }
+          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
+          echo "newest=$newest" >> "$GITHUB_OUTPUT"
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          newer="$(printf '%s\n%s\n' "$pinned" "$newest" | sort -V | tail -n1)"
+          if [ "$newer" = "$pinned" ]; then
+            echo "CEF $pinned is the newest." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "move=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "CEF $pinned → $newest." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "move=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Move the pin
+        id: branch
+        if: ${{ steps.versions.outputs.move == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PINNED: ${{ steps.versions.outputs.pinned }}
+          NEWEST: ${{ steps.versions.outputs.newest }}
+          FULL: ${{ steps.versions.outputs.full }}
+        run: |
+          branch="web-runtime/cef-$NEWEST"
+          echo "name=$branch" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "$branch is already pushed: nothing to do." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git switch -c "$branch"
+          sed -i '' "s/^cef = { version = \"=$PINNED\"/cef = { version = \"=$NEWEST\"/" web-runtime/engine/Cargo.toml
+          sed -i '' "s/^pub const CEF: &str = \"$PINNED\";/pub const CEF: \&str = \"$NEWEST\";/" web-runtime/manifest/src/lib.rs
+          grep -q "=$NEWEST" web-runtime/engine/Cargo.toml && grep -q "\"$NEWEST\"" web-runtime/manifest/src/lib.rs ||
+            { echo "::error::The pin is not where this workflow looks for it."; exit 1; }
+          cargo update --manifest-path web-runtime/engine/Cargo.toml -p cef --precise "$FULL"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -am "chore: the web runtime moves to CEF $NEWEST"
+          git push origin "$branch"
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Open the pull request and measure it
+        if: ${{ steps.branch.outputs.pushed == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PINNED: ${{ steps.versions.outputs.pinned }}
+          NEWEST: ${{ steps.versions.outputs.newest }}
+          BRANCH: ${{ steps.branch.outputs.name }}
+        run: |
+          body="$RUNNER_TEMP/body.md"
+          cat > "$body" <<EOF
+          ## What changes
+
+          The web runtime moves from CEF $PINNED to CEF $NEWEST (Chrome's newest stable, through the \`cef\` crate).
+          This month's update, opened by cef-update.yml.
+
+          web-runtime.yml runs on this branch: both architectures built, signed and sealed, held to the size and
+          bench budgets (which only tighten), and every scenario. Its outcome is commented here. A budget the new
+          CEF goes over is a finding to look at, not a number to raise.
+
+          ## Release note
+
+          Kind: none
+          EOF
+          if gh pr create --base main --head "$BRANCH" --title "chore: the web runtime moves to CEF $NEWEST" --body-file "$body"; then
+            gh workflow run web-runtime.yml --ref "$BRANCH"
+          else
+            echo "::warning::Could not open the pull request (is \"Allow GitHub Actions to create pull requests\" on?). Open one from $BRANCH, then run web-runtime.yml on it."
+            gh workflow run web-runtime.yml --ref "$BRANCH"
+          fi

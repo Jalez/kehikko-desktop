@@ -1,0 +1,14 @@
+{
+  "about": "What the web runtime costs on the probe (web-runtime/engine/src/bin/probe.rs), median of three runs on macos-latest (web-runtime.yml, bench.ts). Only tightened: lower one when a change makes the runtime cheaper. Milliseconds, cores, megabytes, processes.",
+  "most": {
+    "aarch64.checkMs": 3000,
+    "aarch64.loadMs": 500,
+    "aarch64.initMs": 1500,
+    "aarch64.firstFrameMs": 1500,
+    "aarch64.shutdownMs": 3000,
+    "aarch64.idleCores": 0.1,
+    "aarch64.memoryMb": 700,
+    "aarch64.helpers": 4,
+    "aarch64.leftovers": 0
+  }
+}

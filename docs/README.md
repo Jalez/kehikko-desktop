@@ -729,6 +729,10 @@ src-tauri/capabilities/     the commands the host's page may call, scoped to one
 src-tauri/permissions/      what makes this app's own commands nameable at all
 src-tauri/examples/         the WebKit probe that produced the table above
 dist/index.html             the only page this shell serves: a waiting room
+web-runtime/                Chromium for native views, a folder of its own: its manifest check, helper, probe, bench, scenarios
+.github/workflows/web-runtime.yml  the web runtime: both arches built, signed, sealed, held to their budgets
+.github/workflows/cef-update.yml   monthly: a pull request moving the web runtime to the newest CEF
+size-budget.json            what each download may weigh; only tightened (dev/release/budgets.ts)
 ```
 
 ## Should this replace the browser?
