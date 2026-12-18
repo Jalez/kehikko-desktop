@@ -692,6 +692,26 @@ sidecar with it, and notarizes and staples when `APPLE_ID`/`APPLE_PASSWORD`/
 `APPLE_TEAM_ID` are present. The updater key stays as it is; existing installs
 keep updating across the switch.
 
+### The update feed's signing key
+
+Every host reads module updates from one signed file, made by the host
+repository's `update-feed.yml` with its secret `UPDATE_FEED_MINISIGN_KEY` and
+checked against the public key baked into the host (`UPDATE_FEED_PUBLIC_KEY` in
+its `server/modules/updateFeed.ts`). The pair is made once, on the maintainer's
+Mac:
+
+```sh
+bash dev/make-update-key.sh   # needs gh (logged in, admin on Jalez/kehikko) and minisign
+```
+
+It makes the pair in a private temporary folder, pipes the secret half into
+that secret, removes the folder, and prints only the public half, which then
+goes into the host in a pull request. The secret key has no password: the
+workflow signs unattended, and a password kept beside it in the same
+repository's secrets would protect nothing. An existing secret is kept unless
+`--replace` is given (released hosts refuse a feed signed with a new key until
+they update).
+
 ## What this shell deliberately does not do
 
 It starts a process, opens a window, and stops the process. It has no folder
