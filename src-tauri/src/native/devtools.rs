@@ -64,16 +64,22 @@ pub fn serve(
                                     let wheel = text.contains("mouseWheel") &&
                                         serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|msg|
                                             msg["method"] == "Input.dispatchMouseEvent" && msg["params"]["type"] == "mouseWheel");
-                                    let (host, repaint) = VIEWS.with_borrow(|views| {
+                                    let (host, repaint, rate) = VIEWS.with_borrow(|views| {
                                         let view = views.get(&key)?;
                                         let repaint = wheel && view.scroll.borrow_mut()
                                             .wheel(std::time::Instant::now(), view.layer.isHidden());
-                                        Some((view.browser.host()?, repaint))
+                                        let rate = if repaint {
+                                            view.scroll.borrow_mut().rate(std::time::Instant::now(), true)
+                                        } else { None };
+                                        Some((view.browser.host()?, repaint, rate))
                                     }).ok_or("Closed")?;
                                     #[cfg(feature="native-bench")]
                                     super::trace::input(&text);
                                     if text.contains("\"Input.") {super::interactive();}
                                     host.send_dev_tools_message(Some(text.as_bytes()));
+                                    if let Some(rate) = rate {
+                                        host.set_windowless_frame_rate(rate);
+                                    }
                                     if repaint {
                                         host.invalidate(PaintElementType::VIEW);
                                         super::schedule(0);

@@ -137,6 +137,38 @@ fn end_input(force: bool) {
     });
 }
 
+fn recover_scroll() {
+    if INPUT.with_borrow(Option::is_none) {
+        return;
+    }
+    let now = Instant::now();
+    // Invalidation can re-enter the paint handler. Release the views first.
+    let updates = VIEWS.with_borrow(|views| {
+        views
+            .values()
+            .filter_map(|view| {
+                let mut scroll = view.scroll.borrow_mut();
+                let stalled = scroll.take_stall(now) && !view.layer.isHidden();
+                let rate = scroll.rate(now, stalled);
+                if stalled || rate.is_some() {
+                    Some((view.browser.host()?, rate, stalled))
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+    });
+    for (host, rate, stalled) in updates {
+        if let Some(rate) = rate {
+            host.set_windowless_frame_rate(rate);
+        }
+        if stalled {
+            host.invalidate(PaintElementType::VIEW);
+            schedule(0);
+        }
+    }
+}
+
 async fn pump(app: AppHandle) {
     loop {
         let at = DEADLINE.lock().unwrap().unwrap_or_else(Instant::now);
@@ -154,6 +186,7 @@ async fn pump(app: AppHandle) {
             }
             DEADLINE.lock().unwrap().take();
             do_message_loop_work();
+            recover_scroll();
             end_input(false);
             schedule(33);
             Ok(())
@@ -332,22 +365,23 @@ pub fn native_place(
         return Err("Bad native rectangle".into());
     }
     let hidden = hidden || rect[2] < 1. || rect[3] < 1.;
-    let (host, old, new) = VIEWS
+    let (host, old, new, reset_rate) = VIEWS
         .with_borrow(|views| {
             let v = views.get(&surface)?;
             let host = v.browser.host()?;
             layer::place(&v.layer, rect, hidden);
-            if hidden {
-                v.scroll.take();
-            }
+            let reset_rate = hidden && v.scroll.borrow_mut().hide();
             let mut size = v.size.lock().unwrap();
             let old = *size;
             if !hidden {
                 *size = (rect[2].round() as i32, rect[3].round() as i32, scale);
             }
-            Some((host, old, *size))
+            Some((host, old, *size, reset_rate))
         })
         .ok_or("Unknown surface")?;
+    if reset_rate {
+        host.set_windowless_frame_rate(scroll::BASE_FPS);
+    }
     host.was_hidden(hidden as i32);
     host.set_focus((!hidden) as i32);
     if old.2 != new.2 {

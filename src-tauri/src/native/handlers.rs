@@ -144,7 +144,7 @@ pub fn create_browser(id: String, size: Size) -> Option<Browser> {
         // Limit compositor work upstream of IOSurface delivery. At 40 fps
         // two nominal frame intervals fit the 50 ms scroll stall threshold.
         // Input dispatch and the external message pump remain uncapped.
-        windowless_frame_rate: 40,
+        windowless_frame_rate: super::scroll::BASE_FPS,
         ..Default::default()
     };
     let mut client = ClientBuilder::new(
