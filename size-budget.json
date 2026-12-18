@@ -5,9 +5,9 @@
     "app-aarch64.updater": 54500000,
     "app-x86_64.dmg": 56500000,
     "app-x86_64.updater": 57500000,
-    "runtime-aarch64.archive": 160000000,
-    "runtime-aarch64.folder": 420000000,
-    "runtime-x86_64.archive": 170000000,
-    "runtime-x86_64.folder": 440000000
+    "runtime-aarch64.archive": 161000000,
+    "runtime-aarch64.folder": 375000000,
+    "runtime-x86_64.archive": 176000000,
+    "runtime-x86_64.folder": 392000000
   }
 }
