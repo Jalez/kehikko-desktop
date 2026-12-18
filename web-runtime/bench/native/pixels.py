@@ -55,6 +55,8 @@ def check():
     sharp = contrast([live(x, 80)[0] for x in range(320)])
     if card('hidden.png')(150, 110)[2] > 90:
         raise ValueError('Folded layer is still visible')
+    if not control:
+        raise ValueError(f'Chrome reference lacks stripes. First pixels {[chrome(x, 80) for x in range(8)]}, native contrast {sharp}')
     gap = 0
     for name in sys.argv[1:]:
         at = card(name)

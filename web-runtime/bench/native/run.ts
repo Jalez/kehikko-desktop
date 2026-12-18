@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, copyFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { processes, treeOf } from '../../bench'
 import { metrics } from './metrics'
@@ -39,11 +39,18 @@ export class Bench {
       const a=this.samples[start], b=this.samples[end]
       return 1000*(b.cpu-a.cpu)/(b.time-a.time)
     }
-    const page='data:text/html,'+encodeURIComponent('<!doctype html><body style="margin:0;background:repeating-linear-gradient(90deg,magenta 0 2px,cyan 2px 4px)">')
+    const times=metrics(this.log,7)
+    const cpu={idleCores:cores('idle','endIdle'),scrollCores:cores('scroll','endScroll')}
+    console.log('Input and CPU',times,cpu)
+    const page=join(this.dir,'stripes.html')
+    writeFileSync(page,'<!doctype html><style>html,body{margin:0;height:100%;background:repeating-linear-gradient(90deg,magenta 0 2px,cyan 2px 4px)}</style><body></body>')
     this.run('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','--headless','--no-first-run',
-      '--user-data-dir='+join(this.dir,'profile'),'--window-size=320,240','--force-device-scale-factor=1','--screenshot=chrome.png',page)
+      '--user-data-dir='+join(this.dir,'profile'),'--window-size=1024,768','--virtual-time-budget=1000','--hide-scrollbars','--no-default-browser-check','--force-device-scale-factor=1','--screenshot=chrome.png','file://'+page)
+    for (const name of ['chrome','live','move0','hidden']) {
+      copyFileSync(join(this.dir,name+'.png'),out.replace('.json','-'+name+'.png'))
+    }
     const visual=JSON.parse(this.run('python3',join(import.meta.dir,'pixels.py'),...Array.from({length:5},(_,i)=>'move'+i+'.png')))
-    const result={...metrics(this.log,7),idleCores:cores('idle','endIdle'),scrollCores:cores('scroll','endScroll'),...visual}
+    const result={...times,...cpu,...visual}
     console.log('Native measurements', result)
     writeFileSync(out,JSON.stringify(result,null,2))
   }

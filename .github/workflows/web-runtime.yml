@@ -260,6 +260,7 @@ jobs:
           path: |
             out/*.tar.gz
             out/bench-*.json
+            out/bench-native-*.png
           if-no-files-found: ignore
           retention-days: 30
 
