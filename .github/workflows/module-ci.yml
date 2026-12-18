@@ -119,17 +119,19 @@ jobs:
         with:
           bun-version: ${{ inputs.bun-version }}
 
-      # Copies across the agent modules, as a warning only (gating comes later,
-      # once the modules' mains are under the records). The agent kit's
+      # Copies across the agent modules. A pull request that adds copies against
+      # its own base fails: move the copy into the kit, or allow it there with a
+      # reason. Being above the kit's record is a warning only (a module's main
+      # may stand above it while a kit release moves code). The agent kit's
       # copies.json lists the agent modules and records two numbers that only go
       # down: `count` (copy groups) and `copied` (copied lines, no cutoff; protocol
       # 2.181.0's kehikot-check-copies). A module in that list is measured with
       # this pull request's tree in place of its own main and every other listed
       # module's main (shallow clones), against the records and against its own
-      # base, and the groups that grew are listed. A module not in the list skips.
-      - name: Copies across the agent modules (warning only)
+      # base, and the groups that grew are listed. A module not in the list skips,
+      # and so does a run that cannot read the kit, the checker or a module.
+      - name: Copies across the agent modules
         if: github.event_name == 'pull_request' && matrix.os == fromJSON(inputs.runners)[0]
-        continue-on-error: true
         shell: bash
         env:
           REPO: ${{ github.repository }}
@@ -138,7 +140,7 @@ jobs:
           started=$SECONDS
           work="$RUNNER_TEMP/copies"
           mkdir -p "$work"
-          clone() { git clone --quiet --depth 1 --single-branch ${2:+--branch "$2"} "https://github.com/$1.git" "$3"; }
+          clone() { git clone --quiet --depth 1 --single-branch ${2:+--branch "$2"} "https://github.com/$1.git" "$3" || { echo "::warning::check:copies: $1 could not be cloned; skipped."; exit 0; }; }
           if ! curl -fsSL https://raw.githubusercontent.com/Jalez/kehikko-agent-kit/main/copies.json -o "$work/copies.json"; then
             echo "::warning::check:copies: the agent kit's copies.json could not be read; skipped."
             exit 0
@@ -149,7 +151,7 @@ jobs:
           fi
           # The checker: the newest protocol tag, its two files (it needs no dependencies).
           tag="$(git ls-remote --tags --refs https://github.com/Jalez/kehikko-protocol.git 'v2.*' | sed 's#.*refs/tags/##' | sort -V | tail -1)"
-          git clone --quiet --depth 1 --branch "$tag" --filter=blob:none --sparse https://github.com/Jalez/kehikko-protocol.git "$work/protocol"
+          git clone --quiet --depth 1 --branch "$tag" --filter=blob:none --sparse https://github.com/Jalez/kehikko-protocol.git "$work/protocol" || { echo "::warning::check:copies: the protocol could not be cloned; skipped."; exit 0; }
           git -C "$work/protocol" sparse-checkout set --no-cone /bin/check-copies.ts /src/check/copies.ts
           if ! grep -q -- '--json' "$work/protocol/bin/check-copies.ts"; then
             echo "::warning::check:copies: the protocol's $tag has no --json (2.181.0); skipped."
@@ -169,12 +171,17 @@ jobs:
           check="$work/protocol/bin/check-copies.ts"
           (cd "$work" && bun "$check" --json --kit copies.json "${here[@]}" > here.json || true)
           (cd "$work" && bun "$check" --json --kit copies.json "${base[@]}" > base.json || true)
+          if ! jq -e '.count' "$work/here.json" >/dev/null 2>&1 || ! jq -e '.count' "$work/base.json" >/dev/null 2>&1; then
+            echo "::warning::check:copies: the measure gave no numbers; skipped."
+            exit 0
+          fi
           (cd "$work" && bun "$check" --kit copies.json "${here[@]}" | head -2 || true)
           cat > "$work/compare.ts" <<'TS'
           const here = await Bun.file(process.argv[2]).json()
           const base = await Bun.file(process.argv[3]).json()
           const fmt = (n: number) => n.toLocaleString('en')
           const warn = (text: string) => console.log(`::warning::check:copies: ${text}`)
+          const fail = (text: string) => { console.log(`::error::check:copies: ${text}`); process.exitCode = 1 }
           for (const key of ['count', 'copied'] as const) {
             const recorded = key === 'count' ? here.recorded : here.recordedCopied
             const delta = here[key] - base[key]
@@ -182,7 +189,7 @@ jobs:
             if (recorded == null) console.log(`${key}: ${fmt(here[key])}, no record; ${vsBase}.`)
             else if (here[key] > recorded) warn(`${key} is ${fmt(here[key])}, ${fmt(here[key] - recorded)} above the kit's record of ${fmt(recorded)}; ${vsBase}.`)
             else console.log(`${key}: ${fmt(here[key])}, within the record of ${fmt(recorded)}; ${vsBase}.`)
-            if (delta > 0 && (recorded == null || here[key] <= recorded)) warn(`${key} rose by ${fmt(delta)} against ${process.env.BASE_REF} (${fmt(base[key])} to ${fmt(here[key])}).`)
+            if (delta > 0) fail(`${key} rose by ${fmt(delta)} against ${process.env.BASE_REF} (${fmt(base[key])} to ${fmt(here[key])}): move the copy into the agent kit, or allow it in the kit's copies.json with a reason. The groups that grew are below.`)
           }
           // Groups by kind, name and the files they are in; several in the same files are added up.
           const key = (g: any) => `${g.kind} ${g.name ?? '(unnamed)'} in ${[...new Set(g.bodies.map((b: any) => `${b.module}:${b.path}`))].sort().join(', ')}`
