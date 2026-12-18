@@ -1,0 +1,26 @@
+[package]
+name = "c3-cef-view"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Spike, not for merging: Chromium off-screen, its frames as IOSurfaces, measured like the Browser module's bench."
+
+# Its own workspace: the shell's Cargo.lock and build stay untouched.
+[workspace]
+
+[package.metadata.cef.bundle]
+helper_name = "c3_cef_view_helper"
+
+# The example code this grew from keys its shared-texture paths on this package's own feature.
+[features]
+default = ["accelerated_osr"]
+accelerated_osr = []
+
+[dependencies]
+cef = { version = "=158.1.1", features = ["accelerated_osr"] }
+wgpu = "30"
+winit = "0.30"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
+serde_json = "1"
+objc2-io-surface = "0.3.2"

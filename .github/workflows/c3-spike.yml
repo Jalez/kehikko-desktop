@@ -30,10 +30,53 @@ jobs:
           # The webview alone, then with the texture: what the texture adds.
           /tmp/composite none 8 out/none.json out/none
           /tmp/composite surface 8 out/surface.json out/surface
-          # The layer's move held back 1, 2 and 3 display frames, to land when WebKit shows the page's.
-          for k in 1 2 3; do mkdir -p out/delay$k; /tmp/composite surface 8 out/delay$k.json out/delay$k $k; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: c3-phase1
+          path: out/
+
+  cef:
+    # Phase 2: Chromium off-screen (CEF), its frames handed over as IOSurfaces, measured like the Browser module's
+    # bench, beside Chrome measured by that bench on the same runner.
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: The Browser module's bench (its pages, and Chrome measured by it)
+        run: |
+          git clone --depth 1 https://github.com/Jalez/kehikko-browser "$RUNNER_TEMP/browser"
+          cd "$RUNNER_TEMP/browser" && bun install --frozen-lockfile
+          cd "$GITHUB_WORKSPACE" && bun spike/c3/pages.ts "$RUNNER_TEMP/browser" out/pages
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: spike/c3/cef-view -> target
+          key: c3-cef
+      - name: The bundling tool
+        run: cargo install cef --version =158.1.1 --bin bundle-cef-app
+      - name: Build the app (CEF downloads here)
+        working-directory: spike/c3/cef-view
+        run: |
+          bundle-cef-app c3-cef-view -o target/bundle
+          find target/bundle -maxdepth 4 -name '*.app' -o -maxdepth 4 -name 'c3-cef-view' -type f
+      - name: CEF at 1x and 2x
+        run: |
+          app=$(find spike/c3/cef-view/target/bundle -path '*Contents/MacOS/c3-cef-view' -type f | head -1)
+          for s in 1 2; do
+            C3_SCALE=$s C3_PAGES="$PWD/out/pages" C3_OUT="$PWD/out/cef-$s.json" "$app" > "out/cef-$s.log" 2>&1 || echo "exit $? at ${s}x"
+            tail -5 "out/cef-$s.log"
+          done
+      - name: Chrome at 1x and 2x
+        run: bun spike/c3/chrome.ts "$RUNNER_TEMP/browser" "$PWD/out"
+      - name: Report
+        if: always()
+        run: python3 spike/c3/report.py out | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: c3-phase2
           path: out/

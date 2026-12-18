@@ -1,0 +1,646 @@
+mod driver;
+mod probe;
+mod server;
+mod webrender;
+
+use cef::{args::Args, *};
+use std::{cell::RefCell, process::ExitCode, sync::Arc, thread::sleep, time::Duration};
+use serde_json::json;
+use wgpu::{Backends, CurrentSurfaceTexture, util::DeviceExt};
+use winit::{
+    application::ApplicationHandler,
+    event::WindowEvent,
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    platform::pump_events::{EventLoopExtPumpEvents, PumpStatus},
+    window::{Window, WindowAttributes, WindowId},
+};
+
+use crate::webrender::{
+    ClientBuilder, OsrApp, OsrRenderHandler, OsrRequestContextHandler,
+    RequestContextHandlerBuilder, TEXTURE,
+};
+
+struct State {
+    window: Arc<Window>,
+    device: wgpu::Device,
+    pipeline: wgpu::RenderPipeline,
+    queue: wgpu::Queue,
+    size: winit::dpi::PhysicalSize<u32>,
+    surface: wgpu::Surface<'static>,
+    surface_format: wgpu::TextureFormat,
+    quad: Geometry,
+}
+
+impl State {
+    async fn new(window: Arc<Window>) -> State {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            #[cfg(target_os = "windows")]
+            backends: Backends::from_comma_list("dx12"),
+            #[cfg(target_os = "macos")]
+            backends: Backends::from_comma_list("metal"),
+            #[cfg(target_os = "linux")]
+            backends: Backends::from_comma_list("vulkan"),
+            //flags: wgpu::InstanceFlags::debugging(),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                #[cfg(all(target_os = "linux", feature = "accelerated_osr"))]
+                required_features: wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF,
+                required_limits: wgpu::Limits {
+                    max_non_sampler_bindings: 2048,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let size = window.inner_size();
+
+        let surface = instance.create_surface(window.clone()).unwrap();
+        let surface_format = wgpu::TextureFormat::Bgra8Unorm;
+        let texture_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Cef Texture Bind Group Layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            multisampled: false,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Cef Shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+        });
+
+        let render_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Cef Pipeline Layout"),
+                bind_group_layouts: &[Some(&texture_bind_group_layout)],
+                immediate_size: 0,
+            });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Cef Render Pipeline"),
+            layout: Some(&render_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(Vertex::desc())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Bgra8Unorm,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent::OVER,
+                        alpha: wgpu::BlendComponent::OVER,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Cw,
+                cull_mode: Some(wgpu::Face::Back),
+                polygon_mode: wgpu::PolygonMode::Fill,
+                unclipped_depth: false,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState {
+                count: 1,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            multiview_mask: None,
+            cache: None,
+        });
+        let quad = Geometry::new(&device);
+
+        let state = State {
+            window,
+            pipeline,
+            device,
+            queue,
+            size,
+            surface,
+            surface_format,
+            quad,
+        };
+
+        state.configure_surface();
+
+        state
+    }
+
+    fn get_window(&self) -> &Window {
+        &self.window
+    }
+
+    fn configure_surface(&self) {
+        let surface_config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: self.surface_format,
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            view_formats: vec![self.surface_format],
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            width: self.size.width,
+            height: self.size.height,
+            desired_maximum_frame_latency: 2,
+            // Not waiting on the display: a present that blocks would hold CEF's work behind it.
+            present_mode: wgpu::PresentMode::AutoNoVsync,
+        };
+        self.surface.configure(&self.device, &surface_config);
+    }
+
+    fn resize(&mut self, new_size: winit::dpi::PhysicalSize<u32>) {
+        if new_size.width > 0 && new_size.height > 0 {
+            self.size = new_size;
+            self.configure_surface();
+        }
+    }
+
+    fn render(&mut self) {
+        let surface_texture = match self.surface.get_current_texture() {
+            CurrentSurfaceTexture::Success(success) => success,
+            CurrentSurfaceTexture::Suboptimal(suboptimal) => {
+                self.configure_surface();
+                suboptimal
+            }
+            _ => return,
+        };
+
+        let frame = surface_texture
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor {
+                label: Some("Surface"),
+                format: Some(wgpu::TextureFormat::Bgra8Unorm),
+                ..Default::default()
+            });
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Render Encoder"),
+            });
+        TEXTURE.with_borrow_mut(|textures| {
+            let Some(bind_group) = textures.as_ref() else {
+                return;
+            };
+            {
+                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Cef Render Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &frame,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    ..Default::default()
+                });
+                render_pass.set_pipeline(&self.pipeline);
+                render_pass.set_bind_group(0, bind_group, &[]);
+                render_pass.set_vertex_buffer(0, self.quad.vertex_buffer.slice(..));
+                render_pass.draw(0..self.quad.vertex_count, 0..1);
+            }
+            self.queue.submit(std::iter::once(encoder.finish()));
+        });
+
+        self.window.pre_present_notify();
+        self.queue.present(surface_texture);
+    }
+}
+
+struct App {
+    state: Option<State>,
+    browser: Option<Browser>,
+}
+
+struct Browser {
+    browser: cef::Browser,
+    size: std::rc::Rc<RefCell<winit::dpi::LogicalSize<f32>>>,
+}
+
+impl App {
+    fn new() -> Self {
+        App {
+            state: None,
+            browser: None,
+        }
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        let window = Arc::new(
+            event_loop
+                .create_window(
+                    WindowAttributes::default()
+                        .with_title("c3 cef view")
+                        .with_inner_size(winit::dpi::LogicalSize::new(driver::VIEW.0 as f64, driver::VIEW.1 as f64)),
+                )
+                .unwrap(),
+        );
+
+        let state = pollster::block_on(State::new(window.clone()));
+        self.state = Some(state);
+        let accelerated_osr = cfg!(all(
+            any(
+                target_os = "macos",
+                target_os = "windows",
+                target_os = "linux"
+            ),
+            feature = "accelerated_osr"
+        ));
+        let window_info = WindowInfo {
+            windowless_rendering_enabled: true as _,
+            shared_texture_enabled: accelerated_osr as _,
+            external_begin_frame_enabled: accelerated_osr as _,
+            ..Default::default()
+        };
+
+        // The device pixel ratio the page is drawn at, whatever this window's screen has: 1 or 2, as the bench.
+        let device_scale_factor: f64 = std::env::var("C3_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
+        probe::SCALE.set(device_scale_factor as f32);
+        let (render_handler, browser_size) = OsrRenderHandler::new(
+            self.state.as_ref().unwrap().device.clone(),
+            self.state.as_ref().unwrap().queue.clone(),
+            device_scale_factor as _,
+            winit::dpi::LogicalSize::new(driver::VIEW.0 as f32, driver::VIEW.1 as f32),
+        );
+
+        let browser_settings = BrowserSettings {
+            windowless_frame_rate: 60,
+            ..Default::default()
+        };
+        let mut context = cef::request_context_create_context(
+            Some(&RequestContextSettings::default()),
+            Some(&mut RequestContextHandlerBuilder::build(
+                OsrRequestContextHandler {},
+            )),
+        );
+
+        let browser = cef::browser_host_create_browser_sync(
+            Some(&window_info),
+            Some(&mut ClientBuilder::build(render_handler)),
+            Some(&"about:blank".into()),
+            Some(&browser_settings),
+            None,
+            context.as_mut(),
+        );
+        assert!(browser.is_some());
+
+        self.browser.replace(Browser {
+            browser: browser.unwrap(),
+            size: browser_size,
+        });
+
+        window.request_redraw();
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let state = self.state.as_mut().unwrap();
+        match event {
+            WindowEvent::CloseRequested => {
+                event_loop.exit();
+            }
+            WindowEvent::RedrawRequested => {
+                state.render();
+                state.get_window().request_redraw();
+            }
+            WindowEvent::Resized(size) => {
+                state.resize(size);
+                if let Some(browser) = self.browser.as_mut() {
+                    // The page keeps the bench's view size whatever the window does.
+                    let _ = browser;
+                }
+            }
+            _ => (),
+        }
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    #[cfg(all(target_os = "windows", debug_assertions))]
+    pix::load_winpix_gpu_capturer().unwrap();
+
+    #[cfg(target_os = "macos")]
+    let _loader = {
+        let loader = library_loader::LibraryLoader::new(&std::env::current_exe().unwrap(), false);
+        assert!(loader.load());
+        loader
+    };
+
+
+    let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
+
+    let args = Args::new();
+    let cmd = args.as_cmd_line().unwrap();
+
+    let switch = CefString::from("type");
+    let is_browser_process = cmd.has_switch(Some(&switch)) != 1;
+    let mut app = webrender::AppBuilder::build(OsrApp::new());
+    let ret = execute_process(
+        Some(args.as_main_args()),
+        Some(&mut app),
+        std::ptr::null_mut(),
+    );
+
+    if is_browser_process {
+        assert!(ret == -1, "cannot execute browser process");
+    } else {
+        let process_type = CefString::from(&cmd.switch_value(Some(&switch)));
+        println!("launch process {process_type}");
+        assert!(ret >= 0, "cannot execute non-browser process");
+        // non-browser process does not initialize cef
+        return 0.into();
+    }
+    let settings = Settings {
+        windowless_rendering_enabled: true as _,
+        external_message_pump: true as _,
+        ..Default::default()
+    };
+    assert_eq!(
+        initialize(
+            Some(args.as_main_args()),
+            Some(&settings),
+            Some(&mut app),
+            std::ptr::null_mut(),
+        ),
+        1
+    );
+
+    let mut event_loop = EventLoop::new().unwrap();
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let mut app = App::new();
+    let pages = std::env::var("C3_PAGES").expect("C3_PAGES: the pages directory");
+    let (origin, reports) = server::start(pages.into());
+    let mut run = driver::Driver::new(origin);
+    let started = std::time::Instant::now();
+    // Begin frames at 60 a second from this loop's own clock (`external_begin_frame_enabled`): CEF draws when told.
+    let mut next_frame = std::time::Instant::now();
+    let ret = loop {
+        do_message_loop_work();
+        let now = std::time::Instant::now();
+        if let Some(browser) = app.browser.as_ref() {
+            if now >= next_frame {
+                if let Some(host) = browser.browser.host() {
+                    host.send_external_begin_frame();
+                }
+                next_frame += Duration::from_micros(16_667);
+                if next_frame < now {
+                    next_frame = now + Duration::from_micros(16_667);
+                }
+            }
+            run.tick(&browser.browser);
+        }
+        let timeout = Some(Duration::ZERO);
+        let status = event_loop.pump_app_events(timeout, &mut app);
+        if let PumpStatus::Exit(exit_code) = status {
+            break ExitCode::from(exit_code as u8);
+        }
+        if run.done || started.elapsed() > Duration::from_secs(120) {
+            write_results(&run, &reports, started);
+            break ExitCode::SUCCESS;
+        }
+        sleep(Duration::from_millis(1));
+    };
+    cef::shutdown();
+    ret
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct Vertex {
+    position: [f32; 3],
+    tex_coords: [f32; 2],
+}
+
+impl Vertex {
+    const ATTRIBS: [wgpu::VertexAttribute; 2] =
+        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
+
+    fn desc<'a>() -> wgpu::VertexBufferLayout<'a> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &Self::ATTRIBS,
+        }
+    }
+}
+
+struct Geometry {
+    vertex_buffer: wgpu::Buffer,
+    vertex_count: u32,
+}
+
+impl Geometry {
+    fn new(device: &wgpu::Device) -> Self {
+        let x = -1.0;
+        let y = 1.0;
+        let width = 2.0;
+        let height = 2.0;
+        let z = 1.0; // Z value for 2D quad
+
+        let vertices = [
+            Vertex {
+                position: [x, y, z],
+                tex_coords: [0.0, 0.0],
+            },
+            Vertex {
+                position: [x + width, y, z],
+                tex_coords: [1.0, 0.0],
+            },
+            Vertex {
+                position: [x, y - height, z],
+                tex_coords: [0.0, 1.0],
+            },
+            Vertex {
+                position: [x + width, y - height, z],
+                tex_coords: [1.0, 1.0],
+            },
+        ];
+
+        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Quad Vertex Buffer"),
+            contents: bytemuck::cast_slice(&vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
+        Self {
+            vertex_buffer,
+            vertex_count: vertices.len() as u32,
+        }
+    }
+}
+
+#[cfg(all(target_os = "windows", debug_assertions))]
+mod pix {
+    use libloading::Library;
+    use std::io::{Error, ErrorKind, Result};
+    use std::path::PathBuf;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::core::{HSTRING, PCWSTR};
+
+    fn get_latest_winpix_gpu_capturer_path() -> PathBuf {
+        PathBuf::from(r"C:\Program Files")
+            .join("Microsoft PIX")
+            .join("2505.30")
+            .join("WinPixGpuCapturer.dll")
+    }
+
+    pub fn load_winpix_gpu_capturer() -> Result<()> {
+        let module_name = HSTRING::from("WinPixGpuCapturer.dll");
+
+        unsafe {
+            let module_pcwstr = PCWSTR::from_raw(module_name.as_ptr());
+            let is_loaded = GetModuleHandleW(module_pcwstr).is_ok();
+
+            if !is_loaded {
+                let path = get_latest_winpix_gpu_capturer_path();
+
+                if !path.exists() {
+                    return Err(Error::new(
+                        ErrorKind::NotFound,
+                        format!("WinPixGpuCapturer.dll not found at {}", path.display()),
+                    ));
+                }
+
+                match Library::new(&path) {
+                    Ok(lib) => {
+                        use std::sync::Once;
+                        static INIT: Once = Once::new();
+                        static mut LIBRARY: Option<Library> = None;
+
+                        INIT.call_once(|| {
+                            LIBRARY = Some(lib);
+                        });
+
+                        Ok(())
+                    }
+                    Err(e) => Err(Error::other(format!(
+                        "Failed to load WinPixGpuCapturer.dll: {e}"
+                    ))),
+                }
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Everything measured, as one JSON object at `C3_OUT`, and the frame dumped from the quality page beside it.
+fn write_results(run: &driver::Driver, reports: &server::Reports, started: std::time::Instant) {
+    let out = std::env::var("C3_OUT").unwrap_or_else(|_| "c3-cef.json".into());
+    let log = probe::LOG.with_borrow(|log| log.clone());
+    let ms = |a: std::time::Instant, b: std::time::Instant| a.duration_since(b).as_secs_f64() * 1000.0;
+    let differs = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b.iter()).any(|(x, y)| (*x as i32 - *y as i32).abs() > 48);
+    // From each input sent to the first frame after it whose probe differs from the last frame before it.
+    let latency = |kind: &str| -> Vec<f64> {
+        run.sends
+            .iter()
+            .filter(|(k, _)| *k == kind)
+            .filter_map(|(_, at)| {
+                let before = log.iter().rev().find(|(t, _, _)| t < at)?.1;
+                let hit = log.iter().find(|(t, rgb, _)| t >= at && differs(*rgb, before))?;
+                Some(ms(hit.0, *at))
+            })
+            .collect()
+    };
+    // The first frame showing the react page's green, from its load.
+    let load = run.marks.iter().find(|(m, _)| *m == "load-react").map(|(_, t)| *t);
+    let first_green = load.and_then(|l| log.iter().find(|(t, rgb, _)| *t >= l && rgb[1] > 150 && rgb[0] < 80 && rgb[2] < 80).map(|(t, _, _)| ms(*t, l)));
+    // Frames whose probe changed during the 60 Hz wheel, and the gaps between them.
+    let span = |a: &str, b: &str| {
+        let s = run.marks.iter().find(|(m, _)| *m == a)?.1;
+        let e = run.marks.iter().find(|(m, _)| *m == b)?.1;
+        Some((s, e))
+    };
+    let mut wheel60 = json!(null);
+    if let Some((s, e)) = span("wheel60-start", "wheel60-end") {
+        let frames: Vec<_> = log.iter().filter(|(t, _, _)| *t >= s && *t <= e).collect();
+        let changed: Vec<f64> = frames.windows(2).filter(|w| differs(w[0].1, w[1].1)).map(|w| ms(w[1].0, s)).collect();
+        let gaps: Vec<f64> = changed.windows(2).map(|w| w[1] - w[0]).collect();
+        let secs = ms(e, s) / 1000.0;
+        wheel60 = json!({
+            "seconds": secs,
+            "framesPerSecond": frames.len() as f64 / secs,
+            "changedPerSecond": changed.len() as f64 / secs,
+            "worstGapMs": gaps.iter().cloned().fold(0.0, f64::max),
+        });
+    }
+    let cores = |a: &str, b: &str| {
+        let x = run.cpu.iter().find(|(n, _, _)| *n == a)?;
+        let y = run.cpu.iter().find(|(n, _, _)| *n == b)?;
+        let secs = ms(y.1, x.1) / 1000.0;
+        let mut by = serde_json::Map::new();
+        let mut total = 0.0;
+        for (kind, v) in &y.2 {
+            let d = (v - x.2.get(kind).copied().unwrap_or(0.0)) / secs;
+            total += d;
+            by.insert(kind.clone(), json!(d));
+        }
+        Some(json!({ "total": total, "byKind": by }))
+    };
+    let shared = log.iter().filter(|(_, _, s)| *s).count();
+    let reports: serde_json::Map<String, serde_json::Value> = reports
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| (k.clone(), serde_json::from_str(v).unwrap_or(json!(v))))
+        .collect();
+    let mut dumped = json!(null);
+    probe::DUMPED.with_borrow(|d| {
+        if let Some((w, h, bytes)) = d {
+            let raw = format!("{out}.bgra");
+            let _ = std::fs::write(&raw, bytes);
+            dumped = json!({ "width": w, "height": h, "file": raw });
+        }
+    });
+    let result = json!({
+        "scale": probe::SCALE.get(),
+        "seconds": started.elapsed().as_secs_f64(),
+        "frames": log.len(),
+        "sharedTextureFrames": shared,
+        "frameSize": [probe::SIZE.get().0, probe::SIZE.get().1],
+        "firstGreenMs": first_green,
+        "clickMs": latency("click"),
+        "keyMs": latency("key"),
+        "wheelMs": latency("wheel"),
+        "wheel60": wheel60,
+        "coresWheel60": cores("wheel60-start", "wheel60-end"),
+        "coresStill": cores("still-start", "still-end"),
+        "page": reports,
+        "dump": dumped,
+    });
+    let text = serde_json::to_string_pretty(&result).unwrap();
+    let _ = std::fs::write(&out, &text);
+    println!("{text}");
+}
