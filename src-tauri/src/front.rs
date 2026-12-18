@@ -273,6 +273,10 @@ impl Front {
     /// reaches `::1` first on macOS, and a front on one of them would leave the
     /// other to whatever else takes it.
     pub fn open(port: u16, socket: &Path) -> std::io::Result<Arc<Front>> {
+        // Tests that listen use open_saying. Keep test messages out of the person's app.log.
+        #[cfg(test)]
+        let say = |_: &str| {};
+        #[cfg(not(test))]
         let say = |line: &str| crate::applog::say(crate::applog::Why::Front, line);
         say(&open_files_said(raise_open_files()));
         Front::open_saying(port, socket, say)
