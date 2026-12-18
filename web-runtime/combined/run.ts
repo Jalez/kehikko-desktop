@@ -33,15 +33,16 @@ const server=Bun.serve({
 const fixture=Bun.spawn([process.execPath,join(import.meta.dir,'b1-fixture.ts'),config,'http://127.0.0.1:'+server.port],
   {cwd:browser,stdout:'inherit',stderr:'inherit'})
 let shell
+const timeout=setTimeout(()=>result.reject(Error('Combined timeout')),65000)
 try {
   for(let i=0;i<300&&!existsSync(config)&&fixture.exitCode===null;i++)await Bun.sleep(100)
   viewer=(await Bun.file(config).json()).viewerUrl
   shell=Bun.spawn([resolve(app,'Contents/MacOS/kehikko-desktop')],{stdout:'ignore',stderr:'ignore',
     env:{...process.env,KEHIKKO_API_PORT:String(server.port!-1),HOME:dir,TMPDIR:dir}})
-  await Promise.race([result.promise,shell.exited.then(()=>{throw Error('Desktop exited')}),
-    Bun.sleep(65000).then(()=>{throw Error('Combined timeout')})])
+  await Promise.race([result.promise,shell.exited.then(()=>{throw Error('Desktop exited')})])
   console.log('Combined H1/B1/D2 placement, navigation, input, snapshot, switching, cleanup and socket checks passed')
 } finally {
+  clearTimeout(timeout)
   server.stop(true)
   shell?.kill()
   fixture.kill()

@@ -128,7 +128,7 @@ wrap_client! {
     }
 }
 
-/// The off-screen browser: shared textures, CEF's own 60 Hz frame clock (no begin frames sent from here).
+/// The off-screen browser: shared textures, CEF's own frame clock (no begin frames sent from here).
 pub fn create_browser(id: String, size: Size) -> Option<Browser> {
     let window_info = WindowInfo {
         windowless_rendering_enabled: 1,
@@ -137,7 +137,9 @@ pub fn create_browser(id: String, size: Size) -> Option<Browser> {
         ..Default::default()
     };
     let settings = BrowserSettings {
-        windowless_frame_rate: 60,
+        // Coalesce high-rate wheel input at the compositor. The shell
+        // still dispatches every input event as soon as it arrives.
+        windowless_frame_rate: 40,
         ..Default::default()
     };
     let mut client = ClientBuilder::new(
