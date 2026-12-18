@@ -181,7 +181,6 @@ jobs:
           cp "$PROBE" "$app/Contents/MacOS/kehikot-web-probe"
           printf '%s' '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleExecutable</key><string>kehikot-web-probe</string><key>CFBundleIdentifier</key><string>fi.jalez.kehikko-desktop.web-probe</string><key>CFBundlePackageType</key><string>APPL</string><key>LSUIElement</key><string>1</string></dict></plist>' > "$app/Contents/Info.plist"
           cp -cR "$RUNTIME" "$app/Contents/Frameworks/Kehikot Web Runtime"
-          codesign --force --sign - "$app/Contents/MacOS/kehikot-web-probe"
           {
             echo "#### Where the runtime may live (${{ matrix.arch }})"
             echo
