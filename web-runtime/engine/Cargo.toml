@@ -1,0 +1,30 @@
+[package]
+name = "kehikot-web-engine"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The web runtime's own programs: the helper every Chromium child process runs, and the probe that starts the runtime from its folder to check and measure it."
+
+# Its own workspace and lockfile: CEF is not in the shell's build until the shell shows a native view.
+[workspace]
+
+[[bin]]
+name = "kehikot-web-helper"
+path = "src/bin/helper.rs"
+
+[[bin]]
+name = "kehikot-web-probe"
+path = "src/bin/probe.rs"
+
+[profile.release]
+strip = true
+
+[dependencies]
+# The CEF the runtime is: moved once a month by cef-update.yml, together with `CEF` in ../manifest.
+cef = { version = "=158.1.1", features = ["accelerated_osr"] }
+kehikot-web-runtime-manifest = { path = "../manifest" }
+# The shell's windowing at the shell's version (Tauri 2.12.1): the probe runs CEF under the NSApplication the app has.
+tao = "=0.37.1"
+objc2 = "=0.6.4"
+libc = "0.2"
+serde_json = "1"

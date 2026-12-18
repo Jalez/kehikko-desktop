@@ -1,0 +1,15 @@
+{
+  "most": {
+    "aarch64.idleCores": 0.1,
+    "aarch64.scrollCores": 0.3,
+    "aarch64.clickMs": 50,
+    "aarch64.keyMs": 50,
+    "aarch64.wheelMs": 50,
+    "aarch64.worstGapMs": 150,
+    "aarch64.edgeGapPx": 0
+  },
+  "least": {
+    "aarch64.movedFps": 15,
+    "aarch64.sharpnessRatio": 0.93
+  }
+}

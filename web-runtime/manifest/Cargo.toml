@@ -1,0 +1,23 @@
+[package]
+name = "kehikot-web-runtime-manifest"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "What a Kehikot web runtime folder holds (runtime.json), and the one check of it: the shell and the probe both use this."
+
+# Its own workspace: built by the shell (a path dependency) and by the engine, never on its own in a release.
+[workspace]
+
+[dependencies]
+# Both already in the shell's tree at these majors: nothing new is built for it.
+sha2 = "0.10"
+serde_json = "1"
+
+[[bin]]
+name = "kehikot-web-seal"
+path = "src/bin/seal.rs"
+
+# sha2 0.10 otherwise uses its software compressor on Apple silicon.
+# Keep the SHA-256 manifest format and check every byte of standalone runtimes.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+sha2 = { version = "0.10", features = ["asm"] }

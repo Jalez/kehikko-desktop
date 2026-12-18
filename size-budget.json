@@ -1,0 +1,17 @@
+{
+  "about": "Download sizes in bytes, each at most this. Only tightened (dev/release/budgets.ts tighten, web-runtime.yml): lower one when a change makes a download smaller. app-*: release.yml checks the disk image and the updater archive before publishing, without the web runtime (0.28.3's sizes with about 5% room); app-web-*: the same with the web runtime inside (BUNDLE_WEB_RUNTIME), estimated from the app and the runtime's archive until the first such release measures them; runtime-*: web-runtime.yml checks the runtime's own archive and folder (its first green build, with about 5% room).",
+  "most": {
+    "app-aarch64.dmg": 53000000,
+    "app-aarch64.updater": 54500000,
+    "app-x86_64.dmg": 56500000,
+    "app-x86_64.updater": 57500000,
+    "runtime-aarch64.archive": 161000000,
+    "runtime-aarch64.folder": 375000000,
+    "runtime-x86_64.archive": 176000000,
+    "runtime-x86_64.folder": 392000000,
+    "app-web-aarch64.dmg": 215000000,
+    "app-web-aarch64.updater": 220000000,
+    "app-web-x86_64.dmg": 235000000,
+    "app-web-x86_64.updater": 240000000
+  }
+}

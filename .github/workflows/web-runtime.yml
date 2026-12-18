@@ -1,0 +1,293 @@
+# The web runtime: Chromium (CEF) for native views, bundled inside Kehikot.app (web-runtime/README.md).
+#
+# For each architecture: build the helper and the probe, assemble the folder (CEF's framework and five helper apps),
+# sign it, seal it (runtime.json, every file's hash), archive it, and hold it to its budgets: the archive's and the
+# folder's size (size-budget.json), and on Apple silicon what it costs to start and keep (web-runtime/budgets.json,
+# the probe three times, Chrome beside it). Then the scenarios (web-runtime/behaviour/*.feature).
+#
+# PRs and manual runs use ad hoc signatures. Only a push to main uses Developer ID,
+# notarization and stapling. Release builds use the same per-architecture layout.
+#
+# x86_64 is built on Apple silicon: its scenarios that start Chromium, and its bench, are left out (they would
+# measure Rosetta). Its checks run under Rosetta.
+name: web-runtime
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'src-tauri/src/native/**'
+      - 'src-tauri/Cargo.*'
+      - 'web-runtime/**'
+      - 'size-budget.json'
+      - 'dev/release/budgets.ts'
+      - '.github/workflows/web-runtime.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src-tauri/src/native/**'
+      - 'src-tauri/Cargo.*'
+      - 'web-runtime/**'
+      - '.github/workflows/web-runtime.yml'
+  # By hand, and by cef-update.yml on the branch of a new CEF (a pull request it opens runs no workflow by itself).
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: web-runtime-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # A budget only tightens: against the base of the pull request, none was raised, lowered or removed.
+  budgets:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: No budget loosened
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          bun dev/release/budgets.ts tighten size-budget.json --base "$BASE"
+          bun dev/release/budgets.ts tighten web-runtime/bench/native/budgets.json --base "$BASE"
+          bun dev/release/budgets.ts tighten web-runtime/budgets.json --base "$BASE"
+      - name: The runtime's manifest and the budget tool
+        run: bun test dev/release/budgets.test.ts web-runtime/bench/native/metrics.test.ts
+
+  runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            target: aarch64-apple-darwin
+            native: true
+          - arch: x86_64
+            target: x86_64-apple-darwin
+            native: false
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      # Where cef-dll-sys downloads CEF's distribution for this target, and where the bundler finds the framework.
+      CEF_PATH: ${{ github.workspace }}/../cef-${{ matrix.arch }}
+      SIGN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      HAS_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
+      RUNTIME: ${{ github.workspace }}/out/Kehikot Web Runtime
+      ARCHIVE: ${{ github.workspace }}/out/kehikot-web-runtime-${{ matrix.arch }}.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            web-runtime/engine -> target
+            web-runtime/manifest -> target
+            src-tauri -> target
+          cache-on-failure: true
+          key: web-runtime-${{ matrix.target }}
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Rosetta, for the x86_64 checks
+        if: ${{ !matrix.native }}
+        run: softwareupdate --install-rosetta --agree-to-license || true
+
+      - name: The manifest's own tests
+        working-directory: web-runtime/manifest
+        run: cargo test --locked
+
+      - name: Build the helper, the probe and the sealer
+        run: |
+          cargo build --release --locked --target ${{ matrix.target }} --manifest-path web-runtime/engine/Cargo.toml
+          cargo build --release --locked --manifest-path web-runtime/manifest/Cargo.toml --bin kehikot-web-seal
+
+      - name: Assemble the runtime
+        run: |
+          bun web-runtime/bundle.ts assemble --cef "$CEF_PATH" \
+            --helper web-runtime/engine/target/${{ matrix.target }}/release/kehikot-web-helper --out "$RUNTIME"
+
+      - name: Import the Developer ID certificate
+        if: ${{ env.SIGN == 'true' && env.HAS_CERT == 'true' }}
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          kc="$RUNNER_TEMP/web-runtime.keychain-db"
+          pw="$(openssl rand -hex 16)"
+          security create-keychain -p "$pw" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$pw" "$kc"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pw" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          echo "SIGNED=1" >> "$GITHUB_ENV"
+
+      - name: Sign
+        env:
+          IDENTITY: ${{ env.SIGNED == '1' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+        run: bun web-runtime/bundle.ts sign --dir "$RUNTIME" ${IDENTITY:+--identity "$IDENTITY"}
+
+      # The same bounded waits as the app's (dev/release/notarize.ts). The helper apps are stapled one by one: a
+      # zip cannot hold a ticket, and a runtime fetched later should not need Apple to be reachable to start.
+      - name: Notarize and staple
+        if: ${{ env.SIGNED == '1' }}
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          NOTARIZE_LOG: ${{ runner.temp }}/notarization.log
+        run: |
+          ditto -c -k --keepParent "$RUNTIME" "$RUNNER_TEMP/web-runtime.zip"
+          bun dev/release/notarize-run.ts "$RUNNER_TEMP/web-runtime.zip"
+          for app in "$RUNTIME"/*.app; do xcrun stapler staple "$app"; done
+
+      - name: Seal and archive
+        run: |
+          web-runtime/manifest/target/release/kehikot-web-seal "$RUNTIME" ${{ matrix.arch }}
+          bun web-runtime/bundle.ts archive --dir "$RUNTIME" --out "$ARCHIVE"
+
+      - name: Size against its budget
+        run: |
+          folder=$(( $(du -sk "$RUNTIME" | cut -f1) * 1024 ))
+          bun dev/release/budgets.ts check size-budget.json runtime-${{ matrix.arch }} \
+            archive=$(stat -f %z "$ARCHIVE") folder=$folder
+
+      # Chromium's sandbox lets a helper read only inside the app that started it, so a runtime outside an app cannot
+      # show a page (measured below). The probe runs as an app, the runtime in its Contents/Frameworks, as the shell
+      # will hold it.
+      - name: Put the runtime in a probe app
+        env:
+          PROBE: web-runtime/engine/target/${{ matrix.target }}/release/kehikot-web-probe
+        run: |
+          app="$RUNNER_TEMP/Kehikot Web Probe.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks"
+          cp "$PROBE" "$app/Contents/MacOS/kehikot-web-probe"
+          printf '%s' '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleExecutable</key><string>kehikot-web-probe</string><key>CFBundleIdentifier</key><string>fi.jalez.kehikko-desktop.web-probe</string><key>CFBundlePackageType</key><string>APPL</string><key>LSUIElement</key><string>1</string></dict></plist>' > "$app/Contents/Info.plist"
+          cp -cR "$RUNTIME" "$app/Contents/Frameworks/Kehikot Web Runtime"
+          echo "APP_PROBE=$app/Contents/MacOS/kehikot-web-probe" >> "$GITHUB_ENV"
+          echo "APP_RUNTIME=$app/Contents/Frameworks/Kehikot Web Runtime" >> "$GITHUB_ENV"
+
+      # Where a runtime folder can live and still show a page: beside the app (fetched on first use), with the helpers
+      # loading the framework after their sandbox or before it, and inside an app's Contents/Frameworks. A finding
+      # for how the runtime is delivered; it fails nothing. (CI, 2026-12-18: only inside the app shows a page.)
+      - name: Where the runtime may live
+        if: ${{ matrix.native }}
+        continue-on-error: true
+        env:
+          PROBE: web-runtime/engine/target/${{ matrix.target }}/release/kehikot-web-probe
+        run: |
+          {
+            echo "#### Where the runtime may live (${{ matrix.arch }})"
+            echo
+            echo "| layout | exit | status | first frame ms | helpers | leftovers | error |"
+            echo "|---|---|---|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          try() {
+            label="$1"; shift
+            set +e
+            out="$("$@" --rest 2 2>"$RUNNER_TEMP/err.txt")"; code=$?
+            set -e
+            json="$(printf '%s' "$out" | sed -n '/^{/,/^}/p')"
+            row="$(printf '%s' "$json" | jq -r '[.status, (.firstFrameMs // "—"), (.helpers // "—"), (.leftovers // "—"), (.error // "")] | map(tostring) | join(" | ")' 2>/dev/null || echo 'no answer | — | — | — | ')"
+            echo "| $label | $code | $row |" >> "$GITHUB_STEP_SUMMARY"
+            echo "== $label: exit $code"; printf '%s\n' "$json"; grep -E 'sandbox|FATAL|panicked' "$RUNNER_TEMP/err.txt" | head -5 || true
+          }
+          try "beside the app, sandbox first" "$PROBE" --runtime "$RUNTIME"
+          try "beside the app, framework loaded first" "$PROBE" --runtime "$RUNTIME" --load-first
+          try "inside the app's Frameworks" "$APP_PROBE" --runtime "$APP_RUNTIME"
+
+      # Delivery: the runtime inside Kehikot.app, as release.yml puts it there (bundle.ts tauri-config). The shell is
+      # built without the host and without signing (a pull request has no identity); the probe then runs from the
+      # app's Contents/MacOS, so the app is the one Chromium's sandbox reads inside, as it will be for the shell.
+      - name: Inside Kehikot.app
+        if: ${{ matrix.native }}
+        run: |
+          npm ci
+          bun web-runtime/bundle.ts tauri-config --dir "$RUNTIME" --out "$RUNNER_TEMP/web-runtime.conf.json"
+          # A PR has no updater key. Keep release.yml's updater and signature unchanged.
+          npx tauri build --features native-bench --config '{"bundle":{"createUpdaterArtifacts":false}}' --target ${{ matrix.target }} --bundles app,dmg --config "$RUNNER_TEMP/web-runtime.conf.json"
+          bundle="src-tauri/target/${{ matrix.target }}/release/bundle"
+          app="$bundle/macos/Kehikot.app"
+          cp web-runtime/engine/target/${{ matrix.target }}/release/kehikot-web-probe "$app/Contents/MacOS/kehikot-web-probe"
+          echo "KEHIKOT_APP=$GITHUB_WORKSPACE/$app" >> "$GITHUB_ENV"
+          {
+            echo "#### Kehikot.app with the web runtime (${{ matrix.arch }}, without the host)"
+            echo
+            echo "- app: $(( $(du -sk "$app" | cut -f1) / 1024 )) MB; disk image: $(( $(stat -f %z "$(ls "$bundle"/dmg/*.dmg)") / 1048576 )) MB"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Scenarios
+        env:
+          WEB_RUNTIME: ${{ env.APP_RUNTIME }}
+          WEB_PROBE: ${{ env.APP_PROBE }}
+          WEB_LAUNCH: ${{ matrix.native && '1' || '0' }}
+          WEB_SIGNED: ${{ env.SIGNED }}
+          NATIVE_RESULTS: ${{ matrix.native && 'out/bench-native.json' || '' }}
+          WEB_APP: ${{ env.KEHIKOT_APP }}
+        run: |
+          echo "#### Scenarios (${{ matrix.arch }})" >> "$GITHUB_STEP_SUMMARY"
+          bun test web-runtime/behaviour
+
+      - name: Combined H1, B1 and packaged desktop
+        if: ${{ matrix.native && github.event_name == 'pull_request' }}
+        timeout-minutes: 5
+        run: bash web-runtime/combined/check.sh
+
+      - name: Native desktop budgets
+        if: ${{ !cancelled() && matrix.native && env.KEHIKOT_APP != '' }}
+        run: |
+          bun dev/release/budgets.ts check web-runtime/bench/native/budgets.json aarch64 out/bench-native.json
+
+      - name: Standalone probe and budgets
+        if: ${{ !cancelled() && matrix.native && env.KEHIKOT_APP != '' }}
+        run: |
+          bun web-runtime/bench.ts --probe "$APP_PROBE" --runtime "$APP_RUNTIME" --out out/bench-${{ matrix.arch }}.json
+          bun dev/release/budgets.ts check web-runtime/budgets.json ${{ matrix.arch }} out/bench-${{ matrix.arch }}.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: web-runtime-${{ matrix.arch }}
+          path: |
+            out/*.tar.gz
+            out/bench-*.json
+            out/bench-native-*.png
+            out/bench-native.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # A run by hand on a branch with a pull request (cef-update.yml's) says how it went on that pull request.
+  tell:
+    needs: runtime
+    if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comment on the branch's pull request
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.runtime.result }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          pr="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$GITHUB_REF_NAME" --json number --jq '.[0].number')"
+          [ -n "$pr" ] || exit 0
+          gh pr comment "$pr" --repo "$GITHUB_REPOSITORY" --body "The web runtime's build, budgets and scenarios: **$RESULT**. Sizes, the bench beside Chrome and each scenario are in the run's summary: $RUN"

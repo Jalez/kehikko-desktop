@@ -6,3 +6,7 @@ src-tauri/gen/
 # The bundled host, built from a kehikko checkout (see dev/install.sh and
 # .github/workflows/release.yml). Never committed.
 src-tauri/binaries/
+
+# The web runtime's builds and what CI makes from them.
+web-runtime/*/target/
+out/

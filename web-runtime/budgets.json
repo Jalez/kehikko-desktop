@@ -1,0 +1,14 @@
+{
+  "about": "What the web runtime costs on the probe (web-runtime/engine/src/bin/probe.rs), the median of three runs on macos-latest (web-runtime.yml, bench.ts), with the runtime inside an app. Only tightened: lower one when a change makes the runtime cheaper. Milliseconds, cores, megabytes, processes. Started 2026-12-18 from the first green run (check 1856, load 32, start 258, first frame 588, stop 280, 0.048 cores, 685 MB, 6 helpers, none left) with room for the runners' noise; Chrome showing the same page then used 0.212 cores, 921 MB and 10 processes.",
+  "most": {
+    "aarch64.checkMs": 3500,
+    "aarch64.loadMs": 100,
+    "aarch64.initMs": 600,
+    "aarch64.firstFrameMs": 1500,
+    "aarch64.shutdownMs": 800,
+    "aarch64.idleCores": 0.08,
+    "aarch64.memoryMb": 750,
+    "aarch64.helpers": 6,
+    "aarch64.leftovers": 0
+  }
+}

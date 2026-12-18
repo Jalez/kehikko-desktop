@@ -182,6 +182,10 @@ jobs:
           - target: x86_64-apple-darwin
             bun_target: bun-darwin-x64
     runs-on: macos-latest
+    env:
+      # The web runtime (web-runtime/README.md) inside Kehikot.app, built for this download’s architecture.
+      BUNDLE_WEB_RUNTIME: 'true'
+      CEF_PATH: ${{ github.workspace }}/../cef
     # A backstop over the bounded notarization below (each file: at most three
     # submissions waited for twelve minutes each, dev/release/notarize.ts). A normal build
     # takes 5 to 15 minutes; no step may hold the release for hours.
@@ -265,6 +269,40 @@ jobs:
           echo "NOTARIZE_RECORD=$RUNNER_TEMP/notarization.txt" >> "$GITHUB_ENV"
           echo "NOTARIZE_LOG=$RUNNER_TEMP/notarization.log" >> "$GITHUB_ENV"
 
+      # The web runtime, signed with the Developer ID before Tauri copies it in (bundle.ts tauri-config): Tauri does not
+      # sign it again, and its own signature and notarization of the app cover it. The keychain made here is deleted
+      # before Tauri makes its own, so codesign never finds the identity twice.
+      - name: Build the web runtime into the app
+        if: ${{ env.BUNDLE_WEB_RUNTIME == 'true' }}
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          case "${{ matrix.target }}" in aarch64-apple-darwin) arch=aarch64 ;; *) arch=x86_64 ;; esac
+          runtime="$RUNNER_TEMP/Kehikot Web Runtime"
+          cargo build --release --locked --target ${{ matrix.target }} --manifest-path web-runtime/engine/Cargo.toml
+          cargo build --release --locked --manifest-path web-runtime/manifest/Cargo.toml --bin kehikot-web-seal
+          bun web-runtime/bundle.ts assemble --cef "$CEF_PATH" \
+            --helper web-runtime/engine/target/${{ matrix.target }}/release/kehikot-web-helper --out "$runtime"
+          kc="$RUNNER_TEMP/web-runtime.keychain-db"
+          pw="$(openssl rand -hex 16)"
+          security create-keychain -p "$pw" "$kc"
+          security unlock-keychain -p "$pw" "$kc"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pw" "$kc" >/dev/null
+          before="$(security list-keychains -d user | tr -d '"')"
+          security list-keychains -d user -s "$kc" $before
+          bun web-runtime/bundle.ts sign --dir "$runtime" --identity "$APPLE_SIGNING_IDENTITY"
+          security list-keychains -d user -s $before
+          security delete-keychain "$kc"
+          web-runtime/manifest/target/release/kehikot-web-seal "$runtime" "$arch"
+          bun web-runtime/bundle.ts tauri-config --dir "$runtime" --out "$RUNNER_TEMP/web-runtime.conf.json"
+          echo "WEB_RUNTIME_CONFIG=--features native-web --config $RUNNER_TEMP/web-runtime.conf.json" >> "$GITHUB_ENV"
+          echo "SIZE_SCOPE=app-web-$arch" >> "$GITHUB_ENV"
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -281,7 +319,7 @@ jobs:
         with:
           releaseId: ${{ needs.draft.outputs.release_id }}
           includeUpdaterJson: true
-          args: --target ${{ matrix.target }} --config src-tauri/tauri.bundled.conf.json
+          args: --target ${{ matrix.target }} --config src-tauri/tauri.bundled.conf.json ${{ env.WEB_RUNTIME_CONFIG }}
 
       # Tauri notarizes and staples the app; the disk image around it is signed
       # but not notarized. Notarize and staple it too, and replace the uploaded
@@ -298,6 +336,18 @@ jobs:
           bun dev/release/notarize-run.ts --staple "$dmg"
           spctl --assess --type open --context context:primary-signature -v "$dmg"
           gh release upload "$TAG" "$dmg" --clobber --repo "$GITHUB_REPOSITORY"
+
+      # What a person downloads, held to its size (size-budget.json, which a pull request may only tighten:
+      # dev/release/budgets.ts). Over it, the release stays a draft and the failure issue says which file. With the
+      # web runtime inside, the app-web-* budgets; the runtime's own share is runtime-* (web-runtime.yml).
+      - name: Hold the downloads to their size budget
+        run: |
+          case "${{ matrix.target }}" in aarch64-apple-darwin) arch=aarch64 ;; *) arch=x86_64 ;; esac
+          bundle="src-tauri/target/${{ matrix.target }}/release/bundle"
+          dmg="$(ls "$bundle"/dmg/*.dmg)"
+          updater="$(ls "$bundle"/macos/*.app.tar.gz)"
+          bun dev/release/budgets.ts check size-budget.json "${SIZE_SCOPE:-app-$arch}" \
+            dmg="$(stat -f %z "$dmg")" updater="$(stat -f %z "$updater")"
 
       - name: Show the notarization record
         if: always()
