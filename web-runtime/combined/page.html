@@ -28,8 +28,14 @@ async function check(){
   await until(()=>result,'viewer input')
   if(result.anonymous!==4003 || result.second!==4004 || result.frames || !result.transparent)throw Error('viewer isolation')
   await until(async()=> (await fetch('/received')).ok,'IME and pointer delivery')
-  h.wrapper.style.transform='translateX(10px)'
-  await until(()=>snapshot,'decoded snapshot')
+  // Keep dragging until decode completes. H1 retires pending stills after 100 ms idle.
+  let x=0
+  await until(()=>{
+    if(snapshot)return true
+    x=x===10?0:10
+    h.wrapper.style.transform='translateX('+x+'px)'
+    return false
+  },'decoded snapshot')
   await until(()=>visible() && !h.wrapper.querySelector('[data-native-still]'),'restore')
   h.setVisible(false)
   await until(()=>!visible(),'hide')
