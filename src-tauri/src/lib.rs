@@ -95,6 +95,8 @@ pub fn watch_fullscreen(window: &tauri::WebviewWindow) {
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
+#[cfg(all(target_os="macos", feature="native-web"))]
+mod native;
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 /// The process group of the host we started, or 0 for "we started nothing".
@@ -141,6 +143,9 @@ pub fn run() {
 
     let builder = tauri::Builder::default();
 
+    #[cfg(all(target_os="macos", feature="native-web"))]
+    let builder = native::scheme(builder);
+
     // "Next that needs me", for when a module's frame has the keyboard. See `menu.rs`.
     #[cfg(target_os = "macos")]
     let builder = builder
@@ -150,6 +155,14 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            #[cfg(all(target_os="macos", feature="native-web"))]
+            native::native_open,
+            #[cfg(all(target_os="macos", feature="native-web"))]
+            native::native_place,
+            #[cfg(all(target_os="macos", feature="native-web"))]
+            native::native_snapshot,
+            #[cfg(all(target_os="macos", feature="native-web"))]
+            native::native_close,
             remember_theme,
             update::update_status,
             update::check_for_update,
@@ -281,6 +294,10 @@ pub fn run() {
                     tauri::webview::NewWindowResponse::Deny
                 })
                 .on_page_load(|webview, payload| {
+                    #[cfg(all(target_os="macos", feature="native-web"))]
+                    if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                        let _ = webview.run_on_main_thread(native::clear);
+                    }
                     let on = webview.is_fullscreen().unwrap_or(false);
                     let _ = webview.eval(titlebar::fullscreen_script(on));
                     // The update's state lives on this side; a page that has
@@ -312,6 +329,8 @@ pub fn run() {
             }
 
             let window = builder.build()?;
+            #[cfg(all(target_os="macos", feature="native-web"))]
+            native::install(app, &window, page_port)?;
 
             // Before anything is shown in it. Without this the page stops
             // painting the moment another app is frontmost — the whole window,
@@ -379,6 +398,10 @@ pub fn run() {
                 update::install_pending(app);
             }
             // Last, when this quit is a restart: the new copy. See `relaunch.rs`.
+            #[cfg(all(target_os="macos", feature="native-web"))]
+            if matches!(event, RunEvent::Exit) {
+                native::stop();
+            }
             if matches!(event, RunEvent::Exit) {
                 relaunch::start_if_asked(app);
             }

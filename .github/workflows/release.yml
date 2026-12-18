@@ -183,9 +183,8 @@ jobs:
             bun_target: bun-darwin-x64
     runs-on: macos-latest
     env:
-      # The web runtime (web-runtime/README.md) inside Kehikot.app: off until the shell shows native views, so no
-      # release carries Chromium that nothing uses. The change that makes the shell use it turns this on.
-      BUNDLE_WEB_RUNTIME: 'false'
+      # The web runtime (web-runtime/README.md) inside Kehikot.app, built for this download’s architecture.
+      BUNDLE_WEB_RUNTIME: 'true'
       CEF_PATH: ${{ github.workspace }}/../cef
     # A backstop over the bounded notarization below (each file: at most three
     # submissions waited for twelve minutes each, dev/release/notarize.ts). A normal build
@@ -301,7 +300,7 @@ jobs:
           security delete-keychain "$kc"
           web-runtime/manifest/target/release/kehikot-web-seal "$runtime" "$arch"
           bun web-runtime/bundle.ts tauri-config --dir "$runtime" --out "$RUNNER_TEMP/web-runtime.conf.json"
-          echo "WEB_RUNTIME_CONFIG=--config $RUNNER_TEMP/web-runtime.conf.json" >> "$GITHUB_ENV"
+          echo "WEB_RUNTIME_CONFIG=--features native-web --config $RUNNER_TEMP/web-runtime.conf.json" >> "$GITHUB_ENV"
           echo "SIZE_SCOPE=app-web-$arch" >> "$GITHUB_ENV"
 
       - uses: tauri-apps/tauri-action@v0

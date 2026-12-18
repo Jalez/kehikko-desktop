@@ -6,6 +6,7 @@
 // the machine's own architecture), `@signed` ones read the Developer ID signature (only a signed build), `@app` ones
 // need Kehikot.app built with the runtime and the probe in its Contents/MacOS (WEB_APP). Without
 // WEB_RUNTIME every scenario is skipped: there is nothing to try them on.
+import { nativeScenario } from './native'
 import { expect, test } from 'bun:test'
 import { appendFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -55,6 +56,13 @@ const entitlements = (world: World, helper: string): string => {
 const helperApps = (world: World) => HELPERS.map((h) => join(world.dir!, `${HELPER}${h.suffix}.app`))
 
 const STEPS: Step[] = [
+  {pattern: /^the packaged shell and a loopback host$/, run: w => { w.app = APP }},
+  {pattern: /^the host opens a surface and types through its private DevTools socket$/, run: async w => { w.result = await nativeScenario(w.app!) }},
+  {pattern: /^the page receives Japanese text and a snapshot decodes in WebKit$/, run: w => {
+    expect(w.result!.text).toBe('日本')
+    expect(Number(w.result!.width)).toBeGreaterThanOrEqual(320)
+  }},
+  {pattern: /^the host can hide, move and close the surface$/, run: w => { expect(w.result!.closed).toBe(true) }},
   { pattern: /^the runtime built for this Mac$/, run: (w) => void (w.dir = RUNTIME) },
   { pattern: /^no runtime$/, run: (w) => void (w.dir = join(tmpdir(), `no-web-runtime-${process.pid}`)) },
   { pattern: /^a copy of the runtime$/, run: copy },
@@ -177,13 +185,13 @@ const HERE = dirname(new URL(import.meta.url).pathname)
 for (const file of readdirSync(HERE).filter((f) => f.endsWith('.feature')).sort()) {
   for (const scenario of parse(readFileSync(join(HERE, file), 'utf8'), file)) {
     const skip = !RUNTIME || !PROBE || (scenario.tags.includes('launch') && !can.launch) || (scenario.tags.includes('signed') && !can.signed) || (scenario.tags.includes('app') && !can.app)
-    test.skipIf(skip)(`${file}: ${scenario.name}`, () => {
+    test.skipIf(skip)(`${file}: ${scenario.name}`, async () => {
       const world: World = { scratch: [] }
       try {
         for (const text of scenario.steps) {
           const step = STEPS.find((s) => s.pattern.test(text))
           if (!step) throw new Error(`no step reads "${text}"`)
-          step.run(world, ...(step.pattern.exec(text)!.slice(1)))
+          await step.run(world, ...(step.pattern.exec(text)!.slice(1)))
         }
         if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- ✅ ${scenario.name}\n`)
       } catch (e) {

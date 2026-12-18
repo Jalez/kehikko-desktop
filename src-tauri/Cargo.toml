@@ -76,3 +76,59 @@ muda = { version = "0.20", default-features = false }
 
 [profile.release]
 strip = true
+
+[features]
+native-web = [
+    "dep:cef",
+    "dep:kehikot-web-runtime-manifest",
+    "dep:objc2-quartz-core",
+    "dep:objc2-core-foundation",
+    "dep:objc2-io-surface",
+    "dep:tokio-tungstenite",
+    "dep:futures-util",
+    "dep:uuid",
+    "objc2-app-kit/NSWindow",
+    "objc2-app-kit/NSGraphics",
+    "objc2-app-kit/NSMenu",
+    "objc2-app-kit/NSMenuItem",
+    "tokio/macros",
+    "objc2-app-kit/NSDragging",
+    "objc2-app-kit/NSDraggingSession",
+    "objc2-app-kit/NSDraggingItem",
+    "objc2-app-kit/NSEvent",
+    "objc2-app-kit/NSPasteboard",
+    "objc2-app-kit/NSPasteboardItem",
+    "objc2-foundation/NSURL",
+    "objc2-foundation/NSArray",
+]
+
+[target.'cfg(target_os = "macos")'.dependencies.cef]
+version = "=158.1.1"
+optional = true
+
+[dependencies.kehikot-web-runtime-manifest]
+path = "../web-runtime/manifest"
+optional = true
+
+[dependencies.tokio-tungstenite]
+version = "0.28"
+optional = true
+[dependencies.futures-util]
+version = "0.3"
+optional = true
+[dependencies.uuid]
+version = "1"
+features = ["v4"]
+optional = true
+
+[dependencies.objc2-quartz-core]
+version = "0.3.2"
+optional = true
+
+[dependencies.objc2-core-foundation]
+version = "0.3.2"
+optional = true
+
+[dependencies.objc2-io-surface]
+version = "0.3.2"
+optional = true

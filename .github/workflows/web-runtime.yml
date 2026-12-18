@@ -17,6 +17,8 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
     paths:
+      - 'src-tauri/src/native/**'
+      - 'src-tauri/Cargo.*'
       - 'web-runtime/**'
       - 'size-budget.json'
       - 'dev/release/budgets.ts'
@@ -24,6 +26,8 @@ on:
   push:
     branches: [main]
     paths:
+      - 'src-tauri/src/native/**'
+      - 'src-tauri/Cargo.*'
       - 'web-runtime/**'
       - '.github/workflows/web-runtime.yml'
   # By hand, and by cef-update.yml on the branch of a new CEF (a pull request it opens runs no workflow by itself).
@@ -219,7 +223,7 @@ jobs:
           npm ci
           bun web-runtime/bundle.ts tauri-config --dir "$RUNTIME" --out "$RUNNER_TEMP/web-runtime.conf.json"
           # A PR has no updater key. Keep release.yml's updater and signature unchanged.
-          npx tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}' --target ${{ matrix.target }} --bundles app,dmg --config "$RUNNER_TEMP/web-runtime.conf.json"
+          npx tauri build --features native-web --config '{"bundle":{"createUpdaterArtifacts":false}}' --target ${{ matrix.target }} --bundles app,dmg --config "$RUNNER_TEMP/web-runtime.conf.json"
           bundle="src-tauri/target/${{ matrix.target }}/release/bundle"
           app="$bundle/macos/Kehikot.app"
           cp web-runtime/engine/target/${{ matrix.target }}/release/kehikot-web-probe "$app/Contents/MacOS/kehikot-web-probe"

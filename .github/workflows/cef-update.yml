@@ -75,6 +75,8 @@ jobs:
           sed -i '' "s/^pub const CEF: &str = \"$PINNED\";/pub const CEF: \&str = \"$NEWEST\";/" web-runtime/manifest/src/lib.rs
           grep -q "=$NEWEST" web-runtime/engine/Cargo.toml && grep -q "\"$NEWEST\"" web-runtime/manifest/src/lib.rs ||
             { echo "::error::The pin is not where this workflow looks for it."; exit 1; }
+          sed -i '' "s/^version = \"=$PINNED\"/version = \"=$NEWEST\"/" src-tauri/Cargo.toml
+          cargo update --manifest-path src-tauri/Cargo.toml -p cef --precise "$FULL"
           cargo update --manifest-path web-runtime/engine/Cargo.toml -p cef --precise "$FULL"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'

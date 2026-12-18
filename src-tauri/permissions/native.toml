@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-native"
+description = "Host access to off-screen web surfaces."
+commands.allow = ["native_open", "native_place", "native_snapshot", "native_close"]
