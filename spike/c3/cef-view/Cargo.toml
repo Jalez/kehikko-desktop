@@ -16,6 +16,11 @@ helper_name = "c3_cef_view_helper"
 default = ["accelerated_osr"]
 accelerated_osr = []
 
+# The bundler builds the dev profile only: optimise it, so this program's own loop costs what a shell's would.
+[profile.dev]
+opt-level = 3
+debug = false
+
 [dependencies]
 cef = { version = "=158.1.1", features = ["accelerated_osr"] }
 wgpu = "30"

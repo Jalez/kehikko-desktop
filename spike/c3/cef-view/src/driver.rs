@@ -145,7 +145,11 @@ impl Driver {
                 }
             }
             Step::Cpu(name) => self.cpu.push((name, now, processor_by_kind())),
-            Step::Dump => crate::probe::DUMP.set(true),
+            Step::Dump => {
+                // A still page paints no more frames by itself: ask for one.
+                crate::probe::DUMP.set(true);
+                host.invalidate(cef::PaintElementType::default());
+            }
             Step::Mark(name) => self.marks.push((name, now)),
             Step::Done => self.done = true,
         }

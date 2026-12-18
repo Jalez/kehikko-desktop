@@ -333,7 +333,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 state.render();
-                state.get_window().request_redraw();
+                // Drawn again only when Chromium hands over a new frame (see the main loop).
             }
             WindowEvent::Resized(size) => {
                 state.resize(size);
@@ -406,6 +406,7 @@ fn main() -> std::process::ExitCode {
     let started = std::time::Instant::now();
     // Begin frames at 60 a second from this loop's own clock (`external_begin_frame_enabled`): CEF draws when told.
     let mut next_frame = std::time::Instant::now();
+    let mut shown = 0usize;
     let ret = loop {
         do_message_loop_work();
         let now = std::time::Instant::now();
@@ -420,6 +421,13 @@ fn main() -> std::process::ExitCode {
                 }
             }
             run.tick(&browser.browser);
+            let frames = probe::LOG.with_borrow(|log| log.len());
+            if frames != shown {
+                shown = frames;
+                if let Some(state) = app.state.as_ref() {
+                    state.get_window().request_redraw();
+                }
+            }
         }
         let timeout = Some(Duration::ZERO);
         let status = event_loop.pump_app_events(timeout, &mut app);
