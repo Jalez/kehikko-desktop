@@ -107,8 +107,8 @@ fn main() -> ExitCode {
         .unwrap();
     let html = match mode {
         Mode::Measure => MEASURE_PAGE.to_string(),
-        Mode::Plain => MOVE_PAGE.replace("SNAP", "false"),
-        Mode::Snap => MOVE_PAGE.replace("SNAP", "true"),
+        Mode::Plain => MOVE_PAGE.replace("__SNAP__", "false"),
+        Mode::Snap => MOVE_PAGE.replace("__SNAP__", "true"),
     };
     let webview = WebViewBuilder::new()
         .with_transparent(true)
@@ -118,7 +118,7 @@ fn main() -> ExitCode {
                 let bytes = layer::snapshot();
                 return Response::builder().header(CONTENT_TYPE, "image/bmp").header("Cache-Control", "no-store").body(Cow::Owned(bytes)).unwrap();
             }
-            Response::builder().header(CONTENT_TYPE, "text/html").body(Cow::Owned(html.clone().into_bytes())).unwrap()
+            Response::builder().header(CONTENT_TYPE, "text/html; charset=utf-8").body(Cow::Owned(html.clone().into_bytes())).unwrap()
         })
         .with_ipc_handler(|request| layer::on_page_message(request.body()))
         .with_url("c3://localhost/page")
@@ -210,7 +210,7 @@ html,body{margin:0;height:100%;background:transparent;overflow:hidden;font:13px 
 <div id="back"></div>
 <div id="box"><div id="head">Browser — a container</div><div id="hole"><img id="snap"></div><div id="menu">A menu over the page</div></div>
 <script>
-const SNAP = SNAP
+const SNAP = __SNAP__
 const back = document.getElementById('back'), box = document.getElementById('box'), hole = document.getElementById('hole'), snap = document.getElementById('snap')
 const post = (m) => window.ipc.postMessage(JSON.stringify(m))
 const frame = () => new Promise((r) => requestAnimationFrame(r))
