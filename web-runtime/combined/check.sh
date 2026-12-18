@@ -13,7 +13,7 @@ checkout() {
   git -C "$1" checkout --quiet --detach FETCH_HEAD
 }
 checkout "$work/browser" kehikko-browser b71d7c1f39ad5487d82c27ec7c1b04edeb608935
-checkout "$work/host" kehikko 57e3696baa3ba0a42d29e711c5c7cfd8490bac92
+checkout "$work/host" kehikko 1a8b3c6247a96aa63664c392a342445fbdcbbae4
 (
   cd "$work/browser"
   bun install --frozen-lockfile
