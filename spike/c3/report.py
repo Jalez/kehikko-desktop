@@ -85,7 +85,8 @@ for scale in (1, 2):
     else:
         cl = ke = []
     print(f"| Click → frame, in page (ms, median) | {fmt(med(lat[:15]))} | {fmt(med(cl))} |")
-    print(f"| Key → frame, in page (ms, median) | {fmt(med(lat[15:30]))} | {fmt(med(ke))} |")
+    # CEF's synthetic key events carry no usable event.timeStamp, so the page cannot time them: end to end only.
+    print(f"| Key → frame, in page (ms, median) | — | {fmt(med(ke))} |")
     print(f"| Click → texture changed, end to end (ms, median) | {fmt(med(cef.get('clickMs', [])))} | — |")
     print(f"| Key → texture changed, end to end (ms, median) | {fmt(med(cef.get('keyMs', [])))} | — |")
     print(f"| Wheel step → texture changed, end to end (ms, median) | {fmt(med(cef.get('wheelMs', [])))} | {fmt(med((chrome or {}).get('wheel', [])))} (in page) |")
@@ -98,8 +99,9 @@ for scale in (1, 2):
     print(f"| Processor, page still (cores) | {fmt(still.get('total'), 2)} | — |")
     dump = cef.get('dump')
     png = os.path.join(out, f'chrome-{scale}.png')
-    if dump and os.path.exists(dump['file']) and os.path.exists(png):
-        e_cef = edges(bgra_gray(dump['file'], dump['width'], dump['height']))
+    raw = os.path.join(out, os.path.basename(dump['file'])) if dump else ''
+    if dump and os.path.exists(raw) and os.path.exists(png):
+        e_cef = edges(bgra_gray(raw, dump['width'], dump['height']))
         e_chrome = edges(png_gray(png))
         print(f"| Sharpness of the quality page (edge energy, more is sharper) | {e_cef:.2f} ({dump['width']}×{dump['height']}) | {e_chrome:.2f} |")
     print()
