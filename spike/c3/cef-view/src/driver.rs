@@ -68,6 +68,14 @@ impl Driver {
         Self { steps, at: 0, next: Instant::now() + Duration::from_millis(1500), origin, wheel60: None, sends: vec![], marks: vec![], cpu: vec![], done: false }
     }
 
+    /// When the next step is due: a loop that sleeps between CEF's scheduled work wakes for it.
+    pub fn next_due(&self) -> Instant {
+        match self.wheel60 {
+            Some((sent, _, _, start)) => start + Duration::from_micros(16_667 * sent as u64),
+            None => self.next,
+        }
+    }
+
     /// Take whatever step is due. Called on every turn of the main loop.
     pub fn tick(&mut self, browser: &cef::Browser) {
         let Some(host) = browser.host() else { return };
@@ -194,6 +202,11 @@ pub fn processor_by_kind() -> HashMap<String, f64> {
     }
     let mut by = HashMap::new();
     for (pid, _, secs, command) in &rows {
+        // WebKit's processes (the webview's page, GPU, network) are launched by the system, not by this program.
+        if command.contains("com.apple.WebKit") {
+            *by.entry("webkit".to_string()).or_insert(0.0) += secs;
+            continue;
+        }
         if !ours.contains(pid) {
             continue;
         }
