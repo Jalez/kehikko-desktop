@@ -1,0 +1,25 @@
+# Spike, not for merging: can Chromium's pictures reach the app's window as a GPU texture (C3)?
+# Runs on pushes to the spike branch only. Reads nothing secret.
+name: c3-spike
+
+on:
+  push:
+    branches: [spike/c3-texture]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The GPU
+        run: |
+          sw_vers
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          system_profiler SPDisplaysDataType
+          swiftc -O spike/c3/gpu.swift -o /tmp/gpu && /tmp/gpu
