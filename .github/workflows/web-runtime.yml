@@ -5,8 +5,7 @@
 # folder's size (size-budget.json), and on Apple silicon what it costs to start and keep (web-runtime/budgets.json,
 # the probe three times, Chrome beside it). Then the scenarios (web-runtime/behaviour/*.feature).
 #
-# A pull request builds it signed ad hoc, which runs on the machine that built it and nowhere else. On main, and by
-# hand, it is signed with the Developer ID (hardened runtime, each helper's own entitlements), notarized, stapled and
+# A pull request builds it signed ad hoc, which runs on the machine that built it and nowhere else. On main, only, it is signed with the Developer ID (hardened runtime, each helper's own entitlements), notarized, stapled and
 # then sealed: the archive this run uploads is the runtime as a person's Mac would get it. How it reaches a person's
 # Mac (inside the app, or fetched on first use) is not decided yet; nothing here publishes it.
 #
@@ -76,7 +75,7 @@ jobs:
     env:
       # Where cef-dll-sys downloads CEF's distribution for this target, and where the bundler finds the framework.
       CEF_PATH: ${{ github.workspace }}/../cef-${{ matrix.arch }}
-      SIGN: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+      SIGN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       HAS_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
       RUNTIME: ${{ github.workspace }}/out/Kehikot Web Runtime
       ARCHIVE: ${{ github.workspace }}/out/kehikot-web-runtime-${{ matrix.arch }}.tar.gz
@@ -219,7 +218,8 @@ jobs:
         run: |
           npm ci
           bun web-runtime/bundle.ts tauri-config --dir "$RUNTIME" --out "$RUNNER_TEMP/web-runtime.conf.json"
-          npx tauri build --target ${{ matrix.target }} --bundles app,dmg --config "$RUNNER_TEMP/web-runtime.conf.json"
+          # A PR has no updater key. Keep release.yml's updater and signature unchanged.
+          npx tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}' --target ${{ matrix.target }} --bundles app,dmg --config "$RUNNER_TEMP/web-runtime.conf.json"
           bundle="src-tauri/target/${{ matrix.target }}/release/bundle"
           app="$bundle/macos/Kehikot.app"
           cp web-runtime/engine/target/${{ matrix.target }}/release/kehikot-web-probe "$app/Contents/MacOS/kehikot-web-probe"
