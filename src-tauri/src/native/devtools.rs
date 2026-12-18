@@ -32,6 +32,11 @@ pub fn serve(
         .add_dev_tools_message_observer(Some(&mut observer))?;
     let task = tauri::async_runtime::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
+            // Input acknowledgements are tiny. Do not wait for a previous
+            // packet's TCP ACK before sending the next CDP response.
+            if stream.set_nodelay(true).is_err() {
+                continue;
+            }
             let handshake =
                 tokio_tungstenite::accept_hdr_async(stream, |req: &Request, res: Response| {
                     if req.uri().path() == format!("/{token}") {

@@ -28,10 +28,13 @@ async function bench({send,evaluate,place,url}) {
   }
   await phase('scroll')
   const start = performance.now()
+  // Real pointer input continues while Chromium acknowledges prior events.
+  const replies=[]
   for (let i=0;i<180;i++) {
-    await wheel()
+    replies.push(wheel())
     await wait(Math.max(0,start+(i+1)*1000/60-performance.now()))
   }
+  await Promise.all(replies)
   await phase('endScroll')
   await evaluate(`document.body.style='margin:0;background:repeating-linear-gradient(90deg,magenta 0 2px,cyan 2px 4px)';document.body.innerHTML='';true`)
   document.body.style='margin:0;background:#222'

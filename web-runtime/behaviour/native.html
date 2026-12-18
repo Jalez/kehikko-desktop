@@ -11,13 +11,19 @@ async function run() {
   const ws = new WebSocket(devtools)
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject })
   let seq = 0
+  const pending = new Map()
+  ws.onmessage = event => {
+    const reply = JSON.parse(event.data)
+    const call = pending.get(reply.id)
+    if (!call) return
+    pending.delete(reply.id)
+    if (reply.error) call.reject(new Error(reply.error.message))
+    else call.resolve(reply.result)
+  }
   function send(method, params) {
     return new Promise((resolve, reject) => {
       const id = ++seq
-      ws.onmessage = event => {
-        const reply = JSON.parse(event.data)
-        if (reply.id === id) reply.error ? reject(new Error(reply.error.message)) : resolve(reply.result)
-      }
+      pending.set(id, {resolve, reject})
       ws.send(JSON.stringify({id, method, params}))
     })
   }

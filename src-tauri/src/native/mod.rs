@@ -101,9 +101,13 @@ async fn ui<T: Send + 'static>(
 async fn pump(app: AppHandle) {
     loop {
         let at = DEADLINE.lock().unwrap().unwrap_or_else(Instant::now);
-        tokio::select! {
-            _=WAKE.notified()=>continue,
-            _=tokio::time::sleep_until(at.into())=>{}
+        // An immediate CEF request is already due. Avoid another tick of
+        // the timer wheel on the path from an input event to its frame.
+        if at > Instant::now() {
+            tokio::select! {
+                _=WAKE.notified()=>continue,
+                _=tokio::time::sleep_until(at.into())=>{}
+            }
         }
         if ui(&app, || {
             if !STARTED.get() {
