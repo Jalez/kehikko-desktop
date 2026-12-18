@@ -98,6 +98,43 @@ async fn ui<T: Send + 'static>(
     rx.await.map_err(|e| e.to_string())?
 }
 
+// AppKit sees the input in WebKit. Give the external pump the same
+// latency-sensitive interval while the events are reaching Chromium.
+// The activity expires even if the viewer disconnects mid-gesture.
+use objc2_foundation::{NSActivityOptions, NSObjectProtocol, NSProcessInfo, NSString};
+type Activity = Retained<objc2::runtime::ProtocolObject<dyn NSObjectProtocol>>;
+thread_local! {
+    static INPUT: RefCell<Option<(Instant,Activity)>>=const {RefCell::new(None)};
+}
+fn interactive() {
+    INPUT.with_borrow_mut(|current| {
+        let now = Instant::now();
+        if let Some((last, _)) = current {
+            *last = now;
+            return;
+        }
+        let token = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+            NSActivityOptions::UserInitiatedAllowingIdleSystemSleep
+                | NSActivityOptions::LatencyCritical,
+            &NSString::from_str("Web view input"),
+        );
+        *current = Some((now, token));
+    });
+}
+fn end_input(force: bool) {
+    INPUT.with_borrow_mut(|current| {
+        if force
+            || current
+                .as_ref()
+                .is_some_and(|(last, _)| last.elapsed() > Duration::from_millis(250))
+        {
+            if let Some((_, token)) = current.take() {
+                unsafe { NSProcessInfo::processInfo().endActivity(&token) };
+            }
+        }
+    });
+}
+
 async fn pump(app: AppHandle) {
     loop {
         let at = DEADLINE.lock().unwrap().unwrap_or_else(Instant::now);
@@ -115,6 +152,7 @@ async fn pump(app: AppHandle) {
             }
             DEADLINE.lock().unwrap().take();
             do_message_loop_work();
+            end_input(false);
             schedule(33);
             Ok(())
         })
@@ -181,6 +219,7 @@ fn start(handle: AppHandle, runtime: PathBuf) -> Result<(), String> {
 }
 
 pub fn stop() {
+    end_input(true);
     if !STARTED.replace(false) {
         return;
     }

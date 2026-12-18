@@ -1,0 +1,44 @@
+<!doctype html><meta charset="utf-8"><body style="margin:0">
+<script type="module">
+import {mountH1} from './h1.js'
+const sleep = n=>new Promise(r=>setTimeout(r,n))
+async function until(test,label){
+  for(let i=0;i<200;i++){
+    if(await test())return
+    await sleep(50)
+  }
+  throw Error(label)
+}
+async function check(){
+  const url=await (await fetch('/viewer')).text()
+  const origin=new URL(url).origin
+  const h=mountH1(url,document.body,location.origin+'/site')
+  let result, snapshot=false
+  addEventListener('message',e=>{
+    if(e.origin===origin && e.source===h.frame.contentWindow && e.data?.check==='viewer')result=e.data
+  })
+  new MutationObserver(()=>{
+    if(h.wrapper.querySelector('[data-native-still]')) snapshot=true
+  }).observe(h.wrapper,{childList:true})
+  const visible=()=>document.body.hasAttribute('data-native')
+  await until(visible,'placement')
+  await until(async()=> (await fetch('/visited')).ok,'navigation')
+  await sleep(500)
+  h.frame.contentWindow.postMessage('exercise-native',origin)
+  await until(()=>result,'viewer input')
+  if(result.anonymous!==4003 || result.second!==4004 || result.frames || !result.transparent)throw Error('viewer isolation')
+  await until(async()=> (await fetch('/received')).ok,'IME and pointer delivery')
+  h.wrapper.style.transform='translateX(10px)'
+  await until(()=>snapshot,'decoded snapshot')
+  await until(()=>visible() && !h.wrapper.querySelector('[data-native-still]'),'restore')
+  h.setVisible(false)
+  await until(()=>!visible(),'hide')
+  h.setVisible(true)
+  await until(visible,'show')
+  h.dispose()
+  await until(()=>!visible(),'cleanup')
+  return {ok:true}
+}
+check().catch(e=>({error:['placement','navigation','viewer input','viewer isolation','IME and pointer delivery','decoded snapshot','restore','hide','show','cleanup'].includes(e.message)?e.message:'host exception'}))
+  .then(body=>fetch('/result',{method:'POST',body:JSON.stringify(body)}))
+</script>

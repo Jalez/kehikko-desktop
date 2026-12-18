@@ -64,6 +64,7 @@ pub fn serve(
                                     let host=VIEWS.with_borrow(|views|views.get(&key)?.browser.host()).ok_or("Closed")?;
                                     #[cfg(feature="native-bench")]
                                     super::trace::input(&text);
+                                    if text.contains("\"Input.") {super::interactive();}
                                     host.send_dev_tools_message(Some(text.as_bytes()));
                                     Ok(())
                                 }).await.is_err(){return;}

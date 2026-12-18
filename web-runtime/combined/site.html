@@ -1,0 +1,14 @@
+<!doctype html><body style="margin:0;height:3000px">
+<textarea autofocus style="width:100%;height:150px"></textarea>
+<script>
+let click=false,key=false,wheel=false
+function report(){
+  if(click && key && wheel && document.querySelector('textarea').value.includes('日本'))
+    fetch('/input',{method:'POST'})
+}
+addEventListener('click',()=>{click=true;report()})
+addEventListener('keydown',()=>{key=true;report()})
+addEventListener('wheel',()=>{wheel=true;report()})
+addEventListener('input',report)
+fetch('/loaded',{method:'POST'})
+</script>

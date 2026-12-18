@@ -247,8 +247,13 @@ jobs:
           echo "#### Scenarios (${{ matrix.arch }})" >> "$GITHUB_STEP_SUMMARY"
           bun test web-runtime/behaviour
 
+      - name: Combined H1, B1 and packaged desktop
+        if: ${{ matrix.native && github.event_name == 'pull_request' }}
+        timeout-minutes: 5
+        run: bash web-runtime/combined/check.sh
+
       - name: Bench against its budgets, beside Chrome
-        if: ${{ matrix.native }}
+        if: ${{ !cancelled() && matrix.native && env.KEHIKOT_APP != '' }}
         run: |
           bun dev/release/budgets.ts check web-runtime/bench/native/budgets.json aarch64 out/bench-native.json
           bun web-runtime/bench.ts --probe "$APP_PROBE" --runtime "$APP_RUNTIME" --out out/bench-${{ matrix.arch }}.json
