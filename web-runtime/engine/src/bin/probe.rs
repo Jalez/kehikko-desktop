@@ -8,8 +8,8 @@
 //! `why`), and `loaded` says whether Chromium was loaded: never for a folder that is not ready. A run that loads it
 //! also says, in milliseconds, how long the check took (`checkMs`), loading the framework (`loadMs`), starting CEF
 //! (`initMs`), the page's first frame (`firstFrameMs`) and stopping (`shutdownMs`); at rest with the page shown, the
-//! helper processes (`helpers`), all memory (`memoryMb`) and processor (`idleCores`); how long the helpers take to go after the stop
-//! (`helpersGoneMs`) and those still running ten seconds after it (`leftovers`, which must be 0). Exit: 0 ready (and, when loaded, stopped cleanly), 3 refused,
+//! helper processes (`helpers`), all memory (`memoryMb`) and processor (`idleCores`); the helpers' process ids (`helperPids`), which
+//! whoever ran it checks are gone once it has exited, and how many were still running as it exited (`helpersAtExit`). Exit: 0 ready (and, when loaded, stopped cleanly), 3 refused,
 //! 4 absent, 5 a failure while running.
 //!
 //! The NSApplication is tao's, patched as the shell will patch it, and CEF's work is scheduled by CEF
@@ -364,19 +364,13 @@ fn run(runtime: &Path, rest: Duration, mut result: Value) -> Result<(), String> 
             Phase::Closing { since } if CLOSED.load(Ordering::Relaxed) => {
                 shutdown();
                 result["shutdownMs"] = json!(ms(since.elapsed()));
-                // How long the helpers take to go after the stop; one still there after ten seconds is left over.
-                let stopped = Instant::now();
-                let gone_by = stopped + Duration::from_secs(10);
-                while helpers.iter().any(|h| alive(h.0)) && Instant::now() < gone_by {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                result["helpersGoneMs"] = json!(ms(stopped.elapsed()));
-                let left: Vec<String> = helpers.iter().filter(|h| alive(h.0)).map(|h| h.1.clone()).collect();
-                result["leftovers"] = json!(left.len());
-                result["leftoverNames"] = json!(left);
+                // Chromium's utility helpers quit when this process does (their link to it closes), not at shutdown:
+                // the helpers are named here, and whoever ran the probe checks they are gone once it has exited.
+                result["helperPids"] = json!(helpers.iter().map(|h| h.0).collect::<Vec<_>>());
+                result["helpersAtExit"] = json!(helpers.iter().filter(|h| alive(h.0)).count());
                 let _ = std::fs::remove_dir_all(&cache);
                 say(&out, &result);
-                std::process::exit(if result["leftovers"] == json!(0) { 0 } else { 5 });
+                std::process::exit(0);
             }
             other => other,
         };

@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { HELPER, HELPERS } from '../bundle'
+import { leftAfter } from '../leftovers'
 
 const RUNTIME = process.env.WEB_RUNTIME
 const PROBE = process.env.WEB_PROBE
@@ -86,7 +87,14 @@ const STEPS: Step[] = [
       expect(typeof w.result?.firstFrameMs).toBe('number')
     },
   },
-  { pattern: /^no helper process is left once it stops$/, run: (w) => expect({ leftovers: w.result?.leftovers, names: w.result?.leftoverNames, all: w.result?.processes }).toMatchObject({ leftovers: 0 }) },
+  {
+    pattern: /^no helper process is left once it stops$/,
+    run: (w) => {
+      const pids = (w.result?.helperPids as number[] | undefined) ?? []
+      expect(pids.length).toBeGreaterThan(0)
+      expect(leftAfter(pids)).toEqual([])
+    },
+  },
   {
     pattern: /^"(.+)" may compile code at run time$/,
     run: (w, helper) => expect(entitlements(w, helper)).toContain('com.apple.security.cs.allow-jit'),

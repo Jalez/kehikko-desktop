@@ -10,9 +10,11 @@ import { appendFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { leftAfter } from './leftovers'
+
 const RUNS = 3
 const REST_S = 5
-const MEASURES = ['checkMs', 'loadMs', 'initMs', 'firstFrameMs', 'shutdownMs', 'idleCores', 'memoryMb', 'helpers', 'leftovers', 'helpersGoneMs'] as const
+const MEASURES = ['checkMs', 'loadMs', 'initMs', 'firstFrameMs', 'shutdownMs', 'idleCores', 'memoryMb', 'helpers', 'leftovers'] as const
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const PAGE = "data:text/html,<!doctype html><title>probe</title><body style='margin:0;background:%23fafafa;font:16px system-ui'><h1>Kehikot web runtime</h1><p>A still page.</p>"
 
@@ -91,6 +93,8 @@ if (import.meta.main) {
       console.error(`::error title=The probe failed::run ${i + 1} exited ${p.exitCode}: ${run.error ?? run.why ?? ''}\n${p.stderr.toString().slice(-3000)}`)
       process.exit(1)
     }
+    // Helpers still running five seconds after the probe exited.
+    run.leftovers = leftAfter((run.helperPids as number[] | undefined) ?? []).length
     runs.push(run)
   }
   const measured: Record<string, number> = {}
