@@ -52,10 +52,12 @@ const t0 = performance.now()
 let frames = 0
 function frame(now) {
   frames++
-  const t = (now - t0) / 1000
+  /* Moving for MOVE seconds, then still; folded from FOLD to UNFOLD. */
+  const t = Math.min((now - t0) / 1000, MOVE)
   const x = 100 + 120 * Math.sin(t * 2.1), y = 80 + 60 * Math.cos(t * 1.7)
   box.style.left = x + 'px'; box.style.top = y + 'px'
-  const folded = t > SECONDS - 1.6 && t < SECONDS - 0.6
+  const at = (now - t0) / 1000
+  const folded = at > FOLD && at < UNFOLD
   box.classList.toggle('folded', folded)
   const r = hole.getBoundingClientRect()
   const W = innerWidth, H = innerHeight
@@ -177,7 +179,7 @@ final class Probe: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
     web.setValue(false, forKey: "drawsBackground")
     web.autoresizingMask = [.width, .height]
     root.addSubview(web)
-    web.loadHTMLString(PAGE.replacingOccurrences(of: "SECONDS", with: String(seconds)), baseURL: nil)
+    web.loadHTMLString(PAGE.replacingOccurrences(of: "MOVE", with: "4").replacingOccurrences(of: "UNFOLD", with: "7").replacingOccurrences(of: "FOLD", with: "6"), baseURL: nil)
 
     window.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
@@ -188,7 +190,7 @@ final class Probe: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
     link.add(to: .main, forMode: .common)
     self.link = link
     if let dir = captureDir {
-      for (i, at) in [1.2, 2.0, 2.7, 3.4, seconds - 1.1].enumerated() {
+      for (i, at) in [1.6, 2.4, 3.2, 5.0, 6.5, 7.6].enumerated() {
         DispatchQueue.main.asyncAfter(deadline: .now() + at) { self.capture(dir: dir, n: i) }
       }
     }
@@ -253,23 +255,34 @@ final class Probe: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
       return "page"
     }
     // The hole in CSS pixels from the top, as the page last said.
-    let top = Double(WIN.height) - hole.maxY, left = hole.minX
-    var inside = [String: Int](), outside = [String: Int]()
-    for i in 0..<40 {
-      let f = Double(i) / 39
-      // Points 3 px inside each edge, and 6 px outside (beyond the 3 px border).
-      for (x, y) in [(left + 3, top + 3 + f * (hole.height - 6)), (left + hole.width - 3, top + 3 + f * (hole.height - 6)),
-                     (left + 3 + f * (hole.width - 6), top + hole.height - 3)] {
-        inside[kind(at(x, y)), default: 0] += 1
-      }
-      for (x, y) in [(left - 6, top + f * hole.height), (left + hole.width + 6, top + f * hole.height),
-                     (left + f * hole.width, top + hole.height + 6)] {
-        outside[kind(at(x, y)), default: 0] += 1
+    let top = Double(WIN.height) - Double(hole.maxY), left = Double(hole.minX), holeW = Double(hole.width), holeH = Double(hole.height)
+    // Where the texture actually is: its first and last columns on the hole's middle row, its first and last rows
+    // on the hole's middle column, scanned 30 px either side. The offsets from the hole are what a person sees as
+    // a sliver of page, or of nothing, at the container's edge.
+    func firstTexture(_ along: [Double], _ point: (Double) -> (Double, Double)) -> Double? {
+      along.first { let (x, y) = point($0); return kind(at(x, y)) == "texture" }
+    }
+    let midY = top + holeH / 2, midX = left + holeW / 2
+    let xs = stride(from: left - 30, through: left + holeW + 30, by: 0.5).map { $0 }
+    let ys = stride(from: top - 30, through: top + holeH + 30, by: 0.5).map { $0 }
+    let l = firstTexture(xs) { ($0, midY) }, r = firstTexture(xs.reversed()) { ($0, midY) }
+    let t = firstTexture(ys) { (midX, $0) }, b = firstTexture(ys.reversed()) { (midX, $0) }
+    func off(_ v: Double?, _ want: Double) -> Any { v.map { (($0 - want) * 2).rounded() / 2 } ?? "none" }
+    // Texture anywhere on a coarse grid of the whole window, outside the hole: what shows where it must not.
+    var stray = 0, grid = 0
+    for gy in stride(from: 5.0, to: Double(WIN.height), by: 10) {
+      for gx in stride(from: 5.0, to: Double(WIN.width), by: 10) {
+        let inHole = holeH > 0 && gx > left - 4 && gx < left + holeW + 4 && gy > top - 4 && gy < top + holeH + 4
+        if inHole { continue }
+        grid += 1
+        if kind(at(gx, gy)) == "texture" { stray += 1 }
       }
     }
     // The menu is at 180,40 in the box (offset by the 3 px border and 28 px header) and must cover the texture.
-    let menu = kind(at(left + 180 + 100 - 3, top + 40 + 70 - 28 - 3))
-    captures.append(["n": n, "hole": [left, top, hole.width, hole.height], "inside": inside, "outside": outside, "menuCentre": menu])
+    let menu = holeH > 0 ? kind(at(left + 180 + 100 - 3, top + 40 + 70 - 28 - 3)) : "folded"
+    captures.append(["n": n, "hole": [left, top, holeW, holeH],
+                     "edgeOffsetPx": holeH > 0 ? ["left": off(l, left), "right": off(r, left + holeW - 0.5), "top": off(t, top), "bottom": off(b, top + holeH - 0.5)] : [:],
+                     "texturePointsOutsideHole": stray, "gridPoints": grid, "menuCentre": menu])
   }
 
   func finish() {
