@@ -237,6 +237,26 @@ jobs:
       - name: Install
         run: bun install --frozen-lockfile
 
+      # Use the caller's rules as it upgrades. The checker needs 2.207.1
+      # to follow browser imports and recognise tools listed by key. Keep
+      # the fallback outside the scanned tree, leaving runtime pins alone.
+      # Resolve peer dependencies from the same install as the manifest.
+      - name: Check the module and its header and footer
+        shell: bash
+        run: |
+          protocol=node_modules/kehikot-module-protocol
+          minimum=2.207.1
+          version=$(jq -r .version "$protocol/package.json")
+          if [ "$(printf '%s\n' "$minimum" "$version" | sort -V | head -1)" != "$minimum" ]; then
+            protocol="$RUNNER_TEMP/module-checks"
+            git clone --quiet --depth 1 --branch "v$minimum" https://github.com/Jalez/kehikko-protocol.git "$protocol"
+            ln -s "$GITHUB_WORKSPACE/node_modules" "$protocol/node_modules"
+          fi
+          failed=0
+          bun "$protocol/bin/check-module.ts" . || failed=1
+          bun "$protocol/bin/check-rows.ts" . || failed=1
+          exit "$failed"
+
       - name: Typecheck
         shell: bash
         run: |

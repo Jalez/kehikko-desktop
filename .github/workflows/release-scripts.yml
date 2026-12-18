@@ -1,4 +1,5 @@
-# The tests of dev/release, which decide versions and notes. Read-only.
+# The tests of dev/release, which decide versions and notes, and of the update
+# feed's key script (dev/make-update-key.sh). Read-only.
 #
 # On EVERY pull request, never filtered by path and never skipped: release
 # tooling merged untested once because a description edit re-ran `checks` with
@@ -27,6 +28,10 @@ jobs:
 
       - name: Test
         run: bun test dev/release
+
+      # The update feed's one-time key maker, against a stand-in gh and minisign: no key is made, no secret set.
+      - name: The update feed's key script
+        run: bun test dev/make-update-key.test.ts
 
       # The note format and the version rule are the protocol's: the copies here are its tag's, byte for byte.
       - name: The protocol's release rules, as tagged
