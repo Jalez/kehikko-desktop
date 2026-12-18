@@ -147,13 +147,16 @@ pub fn create_browser(id: String, size: Size) -> Option<Browser> {
         }),
         id,
     );
+    // A module must not inherit another surface's cookies or local storage.
+    let mut context =
+        request_context_create_context(Some(&RequestContextSettings::default()), None)?;
     browser_host_create_browser_sync(
         Some(&window_info),
         Some(&mut client),
         Some(&"about:blank".into()),
         Some(&settings),
         None,
-        None,
+        Some(&mut context),
     )
 }
 

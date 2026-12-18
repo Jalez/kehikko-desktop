@@ -78,6 +78,7 @@ muda = { version = "0.20", default-features = false }
 strip = true
 
 [features]
+native-bench = ["native-web"]
 native-web = [
     "dep:cef",
     "dep:kehikot-web-runtime-manifest",

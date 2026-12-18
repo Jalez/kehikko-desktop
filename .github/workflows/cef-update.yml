@@ -105,7 +105,8 @@ jobs:
 
           ## Release note
 
-          Kind: none
+          Kind: fix
+          **Web engine updated.** Web pages use the latest engine fixes.
           EOF
           if gh pr create --base main --head "$BRANCH" --title "chore: the web runtime moves to CEF $NEWEST" --body-file "$body"; then
             gh workflow run web-runtime.yml --ref "$BRANCH"

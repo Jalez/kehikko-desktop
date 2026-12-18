@@ -78,15 +78,29 @@ pub fn place(layer: &CALayer, [x, y, w, h]: [f64; 4], hidden: bool) {
 pub fn snapshot(layer: &CALayer) -> Option<Vec<u8>> {
     let contents = unsafe { layer.contents() }?;
     let surface = unsafe { &*(Retained::as_ptr(&contents) as *const IOSurfaceRef) };
+    let (w, h, stride) = (surface.width(), surface.height(), surface.bytes_per_row());
+    // CEF paints packed BGRA. Do not construct a slice for a planar,
+    // oversized or padded surface whose last row runs beyond its allocation.
+    let len = stride.checked_mul(h)?;
+    if w == 0
+        || h == 0
+        || w > 8192
+        || h > 8192
+        || surface.bytes_per_element() != 4
+        || stride < w * 4
+        || len > surface.alloc_size()
+    {
+        return None;
+    }
+    let mut out = Vec::with_capacity(54 + w * h * 4);
     let mut seed = 0u32;
     if unsafe { surface.lock(IOSurfaceLockOptions::ReadOnly, &mut seed) } != 0 {
         return None;
     }
-    let (w, h, stride) = (surface.width(), surface.height(), surface.bytes_per_row());
     let base = surface.base_address().as_ptr() as *const u8;
-    let bytes = unsafe { std::slice::from_raw_parts(base, stride * h) };
+    let bytes = unsafe { std::slice::from_raw_parts(base, len) };
     let size = 54 + w * h * 4;
-    let mut out = Vec::with_capacity(size);
+
     out.extend_from_slice(b"BM");
     out.extend_from_slice(&(size as u32).to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());

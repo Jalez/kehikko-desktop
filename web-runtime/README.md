@@ -66,3 +66,17 @@ measures every process.
 `cef-update.yml`, on the 3rd of each month: when the `cef` crate (which follows Chrome's stable releases) is newer
 than the pin, it moves the pin (both Cargo manifests and `CEF` in `manifest/`), opens a pull request, and runs
 `web-runtime.yml` on it, which comments the outcome. Merging it is the update.
+
+## Native view measurements
+
+The Apple silicon job builds the shell with `native-bench`. Only this build
+timestamps incoming CDP input and samples a marker pixel at texture delivery.
+The fixture in `bench/native` measures seven isolated clicks, keys and wheels
+each, then scrolls for three seconds. A repeated pixel is excluded from the
+moving frame rate. CPU is the shell process tree's change in CPU time divided
+by wall time. It excludes WebKit services parented by launchd.
+
+The fixture captures the shell window with a menu on top, a moving snapshot
+and a folded view. It checks the edges of the moving card and compares stripe
+contrast with a Chrome capture. The bounds in `bench/native/budgets.json`
+come from the D2 plan. Release builds omit the measurement code.

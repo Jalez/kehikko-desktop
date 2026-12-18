@@ -5,6 +5,9 @@ mod handlers;
 mod layer;
 #[path = "../../../web-runtime/engine/src/nsapp.rs"]
 mod nsapp;
+#[cfg(feature = "native-bench")]
+#[path = "../../../web-runtime/bench/native/trace.rs"]
+mod trace;
 
 use cef::{args::Args, *};
 use kehikot_web_runtime_manifest as manifest;
@@ -54,6 +57,11 @@ pub fn install(app: &tauri::App, window: &tauri::WebviewWindow, port: u16) -> ta
             .remote(format!("http://127.0.0.1:{port}"))
             .permission("allow-native"),
     )?;
+    #[cfg(feature = "native-bench")]
+    unsafe {
+        let ns_window = &*window.ns_window()?.cast::<objc2_app_kit::NSWindow>();
+        println!("native-window {}", ns_window.windowNumber());
+    }
     window.with_webview(|web| unsafe { layer::install(&*web.inner().cast()) })
 }
 
@@ -72,7 +80,7 @@ fn check() -> Result<PathBuf, String> {
 fn schedule(ms: i64) {
     let at = Instant::now() + Duration::from_millis(ms.clamp(0, 33) as u64);
     let mut due = DEADLINE.lock().unwrap();
-    if due.is_none_or(|old| at < old) {
+    if due.map_or(true, |old| at < old) {
         *due = Some(at);
         WAKE.notify_one();
     }
@@ -191,6 +199,8 @@ pub fn clear() {
 fn present(id: &str, ptr: *mut std::ffi::c_void) {
     VIEWS.with_borrow(|views| {
         if let Some(view) = views.get(id) {
+            #[cfg(feature = "native-bench")]
+            trace::frame(ptr);
             layer::present(&view.layer, ptr)
         }
     });

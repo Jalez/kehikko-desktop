@@ -57,6 +57,8 @@ pub fn serve(
                                 let key=id.clone();
                                 if ui(&app,move||{
                                     let host=VIEWS.with_borrow(|views|views.get(&key)?.browser.host()).ok_or("Closed")?;
+                                    #[cfg(feature="native-bench")]
+                                    super::trace::input(&text);
                                     host.send_dev_tools_message(Some(text.as_bytes()));
                                     Ok(())
                                 }).await.is_err(){return;}

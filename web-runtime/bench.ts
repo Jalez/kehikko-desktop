@@ -31,7 +31,7 @@ export function seconds(said: string): number {
 
 type Proc = { pid: number; ppid: number; rss: number; cpu: number }
 
-function processes(): Proc[] {
+export function processes(): Proc[] {
   const out = Bun.spawnSync(['ps', '-A', '-o', 'pid=,ppid=,rss=,time=']).stdout.toString()
   return out
     .split('\n')
@@ -40,7 +40,7 @@ function processes(): Proc[] {
     .map(([pid, ppid, rss, time]) => ({ pid: Number(pid), ppid: Number(ppid), rss: Number(rss), cpu: seconds(time) }))
 }
 
-function treeOf(root: number, all: Proc[]): Proc[] {
+export function treeOf(root: number, all: Proc[]): Proc[] {
   const ids = new Set([root])
   for (let grew = true; grew; ) {
     grew = false

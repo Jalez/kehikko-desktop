@@ -1,8 +1,9 @@
 <!doctype html>
 <meta charset="utf-8">
+<script src="/fixture.js"></script>
 <script type="module">
 const invoke = window.__TAURI_INTERNALS__?.invoke
-const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+window.wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 async function run() {
   const { surface, devtools } = await invoke('native_open', {})
   const place = (x, hidden) => invoke('native_place', {surface, rect: [x, 80, 320, 240], hidden})
@@ -33,6 +34,7 @@ async function run() {
     img.src = url + '?' + i
     try { await img.decode(); width = img.naturalWidth } catch {}
   }
+  if (window.bench) await bench({send,evaluate,place,url})
   await place(40, true)
   await place(100, false)
   const disconnected = new Promise(resolve => ws.onclose = () => resolve(true))
