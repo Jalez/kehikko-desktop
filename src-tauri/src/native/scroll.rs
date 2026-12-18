@@ -66,6 +66,24 @@ mod tests {
     }
 
     #[test]
+    fn wheel_input_faster_than_presentation_does_not_force_extra_frames() {
+        let start = Instant::now();
+        let mut scroll = Scroll::default();
+        for tick in 0..360 {
+            // 120 Hz clock, with 40 fps paints and 60 Hz wheel events.
+            let now = start + Duration::from_secs_f64(tick as f64 / 120.0);
+            if tick % 3 == 0 {
+                scroll.painted(now);
+            }
+            if tick % 2 == 0 {
+                assert!(!scroll.wheel(now, false));
+            }
+        }
+        // Keep dispatching after the compositor stalls.
+        assert!(scroll.wheel(start + Duration::from_millis(3030), false));
+    }
+
+    #[test]
     fn normal_frames_and_separate_gestures_need_no_intervention() {
         let mut scroll = Scroll::default();
         let start = Instant::now();
