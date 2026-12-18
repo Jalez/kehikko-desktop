@@ -177,15 +177,15 @@ wrap_client! {
     }
 }
 
-/// This process and every process under it: (pid, resident kilobytes, processor seconds so far).
-fn tree() -> Vec<(u32, u64, f64)> {
+/// This process and every process under it: (pid, resident kilobytes, processor seconds so far, command).
+fn tree() -> Vec<(u32, u64, f64, String)> {
     let me = std::process::id();
-    let Ok(out) = std::process::Command::new("ps").args(["-A", "-o", "pid=,ppid=,rss=,time="]).output() else { return vec![] };
-    let rows: Vec<(u32, u32, u64, f64)> = String::from_utf8_lossy(&out.stdout)
+    let Ok(out) = std::process::Command::new("ps").args(["-A", "-o", "pid=,ppid=,rss=,time=,comm="]).output() else { return vec![] };
+    let rows: Vec<(u32, u32, u64, f64, String)> = String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|line| {
             let mut f = line.split_whitespace();
-            Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?, seconds(f.next()?)?))
+            Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?, seconds(f.next()?)?, f.collect::<Vec<_>>().join(" ")))
         })
         .collect();
     let mut mine = vec![me];
@@ -195,7 +195,7 @@ fn tree() -> Vec<(u32, u64, f64)> {
         mine.extend(rows.iter().filter(|r| r.1 == parent).map(|r| r.0));
         i += 1;
     }
-    rows.iter().filter(|r| mine.contains(&r.0)).map(|r| (r.0, r.2, r.3)).collect()
+    rows.iter().filter(|r| mine.contains(&r.0) && !r.4.ends_with("/ps") && r.4 != "ps").map(|r| (r.0, r.2, r.3, r.4.clone())).collect()
 }
 
 /// `ps`'s processor time, `[[h:]m:]s.cc`, in seconds.
@@ -227,7 +227,7 @@ fn ms(d: Duration) -> f64 {
 enum Phase {
     Starting,
     Loading { created: Instant, _browser: Browser },
-    Resting { until: Instant, before: Vec<(u32, u64, f64)>, at: Instant, browser: Browser },
+    Resting { until: Instant, before: Vec<(u32, u64, f64, String)>, at: Instant, browser: Browser },
     Closing { since: Instant },
 }
 
@@ -311,7 +311,7 @@ fn run(runtime: &Path, rest: Duration, mut result: Value) -> Result<(), String> 
 
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut phase = Phase::Starting;
-    let mut helpers: Vec<u32> = vec![];
+    let mut helpers: Vec<(u32, String)> = vec![];
     event_loop.run(move |event, _, flow| {
         let now = Instant::now();
         if matches!(event, Event::UserEvent(Wake::Pump) | Event::NewEvents(_)) && due(now) {
@@ -350,7 +350,8 @@ fn run(runtime: &Path, rest: Duration, mut result: Value) -> Result<(), String> 
                 let after = tree();
                 let used: f64 = after.iter().map(|p| p.2).sum::<f64>() - before.iter().map(|p| p.2).sum::<f64>();
                 let me = std::process::id();
-                helpers = after.iter().map(|p| p.0).filter(|&pid| pid != me).collect();
+                helpers = after.iter().filter(|p| p.0 != me).map(|p| (p.0, p.3.rsplit('/').next().unwrap_or(&p.3).to_owned())).collect();
+                result["processes"] = json!(helpers.iter().map(|h| h.1.clone()).collect::<Vec<_>>());
                 result["helpers"] = json!(helpers.len());
                 result["memoryMb"] = json!((after.iter().map(|p| p.1).sum::<u64>() as f64 / 1024.0).round());
                 result["idleCores"] = json!((used / now.duration_since(at).as_secs_f64() * 1000.0).round() / 1000.0);
@@ -366,11 +367,13 @@ fn run(runtime: &Path, rest: Duration, mut result: Value) -> Result<(), String> 
                 // How long the helpers take to go after the stop; one still there after ten seconds is left over.
                 let stopped = Instant::now();
                 let gone_by = stopped + Duration::from_secs(10);
-                while helpers.iter().any(|&pid| alive(pid)) && Instant::now() < gone_by {
+                while helpers.iter().any(|h| alive(h.0)) && Instant::now() < gone_by {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 result["helpersGoneMs"] = json!(ms(stopped.elapsed()));
-                result["leftovers"] = json!(helpers.iter().filter(|&&pid| alive(pid)).count());
+                let left: Vec<String> = helpers.iter().filter(|h| alive(h.0)).map(|h| h.1.clone()).collect();
+                result["leftovers"] = json!(left.len());
+                result["leftoverNames"] = json!(left);
                 let _ = std::fs::remove_dir_all(&cache);
                 say(&out, &result);
                 std::process::exit(if result["leftovers"] == json!(0) { 0 } else { 5 });

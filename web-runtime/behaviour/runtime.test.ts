@@ -86,7 +86,7 @@ const STEPS: Step[] = [
       expect(typeof w.result?.firstFrameMs).toBe('number')
     },
   },
-  { pattern: /^no helper process is left once it stops$/, run: (w) => expect(w.result?.leftovers).toBe(0) },
+  { pattern: /^no helper process is left once it stops$/, run: (w) => expect({ leftovers: w.result?.leftovers, names: w.result?.leftoverNames, all: w.result?.processes }).toMatchObject({ leftovers: 0 }) },
   {
     pattern: /^"(.+)" may compile code at run time$/,
     run: (w, helper) => expect(entitlements(w, helper)).toContain('com.apple.security.cs.allow-jit'),
