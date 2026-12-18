@@ -2,6 +2,7 @@
 //!
 //!   kehikot-web-probe --runtime <folder> --check          check the folder only (nothing is loaded)
 //!   kehikot-web-probe --runtime <folder> [--out <json>]   check it, load it, show one page off-screen, stop
+//!   … --load-first   the helpers load the framework before their sandbox starts (a runtime outside the app)
 //!
 //! It prints (and writes to --out) one JSON object. `status` is the folder's (`absent`, `ready`, `refused` with
 //! `why`), and `loaded` says whether Chromium was loaded: never for a folder that is not ready. A run that loads it
@@ -297,6 +298,10 @@ fn run(runtime: &Path, rest: Duration, mut result: Value) -> Result<(), String> 
         root_cache_path: cache.to_string_lossy().as_ref().into(),
         ..Default::default()
     };
+    if std::env::args().any(|a| a == "--load-first") {
+        // Read by the helpers, which inherit this process's environment.
+        std::env::set_var("KEHIKOT_WEB_HELPER_LOAD_FIRST", "1");
+    }
     let args = Args::new();
     let mut app = AppBuilder::new(ProbeApp);
     let init = Instant::now();
