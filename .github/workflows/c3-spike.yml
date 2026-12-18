@@ -41,6 +41,9 @@ jobs:
     # bench, beside Chrome measured by that bench on the same runner.
     runs-on: macos-latest
     timeout-minutes: 75
+    env:
+      # One place for CEF's download, which the build fills and the installed bundler reads.
+      CEF_PATH: ${{ github.workspace }}/../cef
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,10 +64,6 @@ jobs:
       - name: Build the app (CEF downloads here)
         working-directory: spike/c3/cef-view
         run: |
-          cargo build --bins
-          # The installed bundler cannot find the CEF its own build used; give it the one this build downloaded.
-          export CEF_PATH=$(find "$PWD/target/debug/build" -maxdepth 3 -type d -name 'cef_macos_*' | head -1)
-          echo "CEF_PATH=$CEF_PATH"
           bundle-cef-app c3-cef-view -o target/bundle
           find target/bundle -maxdepth 4 -name '*.app' -o -maxdepth 4 -name 'c3-cef-view' -type f
       - name: CEF at 1x and 2x
