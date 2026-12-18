@@ -21,6 +21,10 @@ wrap_app! {
             command_line.append_switch(Some(&"noerrdialogs".into()));
             command_line.append_switch(Some(&"hide-crash-restore-bubble".into()));
             command_line.append_switch(Some(&"use-mock-keychain".into()));
+            // The browser is windowless. Only the host knows when WebKit
+            // covers its layer and signals that with was_hidden.
+            command_line.append_switch(Some(&"disable-backgrounding-occluded-windows".into()));
+            command_line.append_switch(Some(&"disable-renderer-backgrounding".into()));
             command_line.append_switch_with_value(Some(&"force-color-profile".into()), Some(&"srgb".into()));
         }
 
@@ -137,9 +141,7 @@ pub fn create_browser(id: String, size: Size) -> Option<Browser> {
         ..Default::default()
     };
     let settings = BrowserSettings {
-        // Coalesce high-rate wheel input at the compositor. The shell
-        // still dispatches every input event as soon as it arrives.
-        windowless_frame_rate: 40,
+        windowless_frame_rate: 60,
         ..Default::default()
     };
     let mut client = ClientBuilder::new(

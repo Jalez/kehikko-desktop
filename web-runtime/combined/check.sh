@@ -30,12 +30,13 @@ checkout "$work/host" kehikko 0b1d32b7525a5a81de3eadb967052bec45bdd43e
   test -f dist/assets/nativeLayer-*.js
   cp "$fixture/h1-harness.ts" .
   # Same Vite config, separate entry for the controlled iframe test.
-  node --input-type=module <<'JS'
+  cat >build-harness.mjs <<'JS'
 import { build } from 'vite'
 await build({ build: {outDir:'harness',rollupOptions:{
   input:'h1-harness.ts',preserveEntrySignatures:'strict',
   output:{entryFileNames:'h1.js',chunkFileNames:'[name]-[hash].js'}
 }}})
 JS
+  node build-harness.mjs
 )
 bun "$fixture/run.ts" "$app" "$work/browser" "$work/host"
