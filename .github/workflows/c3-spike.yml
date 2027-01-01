@@ -1,0 +1,150 @@
+# Spike, not for merging: can Chromium's pictures reach the app's window as a GPU texture (C3)?
+# Runs on pushes to the spike branch only. Reads nothing secret.
+name: c3-spike
+
+on:
+  push:
+    branches: [spike/c3-texture]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The GPU
+        run: |
+          sw_vers
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          system_profiler SPDisplaysDataType
+          swiftc -O spike/c3/gpu.swift -o /tmp/gpu && /tmp/gpu
+      - name: The texture under the webview (phase 1)
+        run: |
+          swiftc -O spike/c3/composite.swift -o /tmp/composite
+          mkdir -p out/none out/surface
+          # The webview alone, then with the texture: what the texture adds.
+          /tmp/composite none 8 out/none.json out/none
+          /tmp/composite surface 8 out/surface.json out/surface
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: c3-phase1
+          path: out/
+
+  cef:
+    # Phase 2: Chromium off-screen (CEF), its frames handed over as IOSurfaces, measured like the Browser module's
+    # bench, beside Chrome measured by that bench on the same runner.
+    runs-on: macos-latest
+    timeout-minutes: 75
+    env:
+      # One place for CEF's download, which the build fills and the installed bundler reads.
+      CEF_PATH: ${{ github.workspace }}/../cef
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: The Browser module's bench (its pages, and Chrome measured by it)
+        run: |
+          git clone --depth 1 https://github.com/Jalez/kehikko-browser "$RUNNER_TEMP/browser"
+          cd "$RUNNER_TEMP/browser" && bun install --frozen-lockfile
+          cd "$GITHUB_WORKSPACE" && bun spike/c3/pages.ts "$RUNNER_TEMP/browser" out/pages
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: spike/c3/cef-view -> target
+          key: c3-cef
+      - name: The bundling tool
+        run: cargo install cef --version =158.1.1 --bin bundle-cef-app
+      - name: Build the app (CEF downloads here)
+        working-directory: spike/c3/cef-view
+        run: |
+          bundle-cef-app c3-cef-view -o target/bundle
+          find target/bundle -maxdepth 4 -name '*.app' -o -maxdepth 4 -name 'c3-cef-view' -type f
+      - name: CEF at 1x and 2x
+        run: |
+          app=$(find spike/c3/cef-view/target/bundle -path '*Contents/MacOS/c3-cef-view' -type f | head -1)
+          for s in 1 2; do
+            C3_SCALE=$s C3_PAGES="$PWD/out/pages" C3_OUT="$PWD/out/cef-$s.json" "$app" > "out/cef-$s.log" 2>&1 || echo "exit $? at ${s}x"
+            tail -5 "out/cef-$s.log"
+          done
+      - name: Chrome at 1x and 2x
+        run: bun spike/c3/chrome.ts "$RUNNER_TEMP/browser" "$PWD/out"
+      - name: Report
+        if: always()
+        run: python3 spike/c3/report.py out | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: c3-phase2
+          path: out/
+
+  tauri:
+    # Phase 3: the same CEF inside Tauri's event loop and NSApplication (tao and wry at the shell's versions), its
+    # pump scheduled by CEF, its frames on a layer under a wry webview; and a container dragged and folded, with
+    # and without a still snapshot standing in the hole.
+    runs-on: macos-latest
+    timeout-minutes: 75
+    env:
+      CEF_PATH: ${{ github.workspace }}/../cef
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: The Browser module's bench pages
+        run: |
+          git clone --depth 1 https://github.com/Jalez/kehikko-browser "$RUNNER_TEMP/browser"
+          cd "$RUNNER_TEMP/browser" && bun install --frozen-lockfile
+          cd "$GITHUB_WORKSPACE" && bun spike/c3/pages.ts "$RUNNER_TEMP/browser" out/pages
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: spike/c3/tauri-cef -> target
+          key: c3-tauri
+      - name: The bundling tool
+        run: cargo install cef --version =158.1.1 --bin bundle-cef-app
+      - name: Build the app (CEF downloads here)
+        working-directory: spike/c3/tauri-cef
+        run: bundle-cef-app c3-tauri-cef -o target/bundle
+      - name: Measure, and drag and fold, at 1x and 2x
+        run: |
+          app=$(find spike/c3/tauri-cef/target/bundle -path '*Contents/MacOS/c3-tauri-cef' -type f | head -1)
+          for s in 1 2; do
+            C3_MODE=measure C3_SCALE=$s C3_PAGES="$PWD/out/pages" C3_OUT="$PWD/out/tauri-$s.json" "$app" > "out/tauri-$s.log" 2>&1 || echo "measure exit $? at ${s}x"
+            for m in plain snap; do
+              mkdir -p "out/$m-$s"
+              C3_MODE=$m C3_SCALE=$s C3_CAPTURES="$PWD/out/$m-$s" C3_OUT="$PWD/out/$m-$s.json" "$app" > "out/$m-$s.log" 2>&1 || echo "$m exit $? at ${s}x"
+            done
+            tail -3 out/*-$s.log
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: c3-phase3
+          path: out/
+
+  report:
+    needs: [cef, tauri]
+    if: always()
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: c3-phase2
+          path: out
+        continue-on-error: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: c3-phase3
+          path: out
+      - name: Phase 3 against phase 2 and Chrome
+        run: python3 spike/c3/analyse.py out | tee -a "$GITHUB_STEP_SUMMARY"

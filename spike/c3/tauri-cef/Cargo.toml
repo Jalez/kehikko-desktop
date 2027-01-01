@@ -1,0 +1,30 @@
+[package]
+name = "c3-tauri-cef"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Spike, not for merging: CEF off-screen inside Tauri's own event loop and NSApplication (tao + wry, the shell's versions), its frames on a layer under the webview."
+
+# Its own workspace: the shell's Cargo.lock and build stay untouched.
+[workspace]
+
+[package.metadata.cef.bundle]
+helper_name = "c3_tauri_cef_helper"
+
+# The bundler builds the dev profile only: optimise it, so this program's own loop costs what a shell's would.
+[profile.dev]
+opt-level = 3
+debug = false
+
+[dependencies]
+cef = { version = "=158.1.1", features = ["accelerated_osr"] }
+# The versions the shell's Cargo.lock has (Tauri 2.12.1).
+tao = "=0.37.1"
+wry = "=0.57.0"
+objc2 = "=0.6.4"
+objc2-foundation = { version = "0.3.2", features = ["NSGeometry", "NSString"] }
+objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSResponder", "NSView", "NSWindow", "NSColor", "NSGraphics"] }
+objc2-quartz-core = { version = "0.3.2", features = ["CALayer", "CATransaction", "objc2-core-foundation"] }
+objc2-core-foundation = { version = "0.3.2", features = ["CFCGTypes"] }
+objc2-io-surface = "0.3.2"
+serde_json = "1"
